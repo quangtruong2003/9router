@@ -1,13 +1,12 @@
 /**
  * Helpers for the OpenCode free-tier client fingerprint.
  *
- * Live upstream probes (OpenCode v2, /inference/v1) show that free-tier
- * requests must declare OpenCode's own `read` and `shell` tools with their exact
- * descriptions and parameter schemas; stubbed descriptions, renamed schemas or
- * tool_choice "none" are answered with 403 FreeTierError. Caller tools are sent
- * untouched, except one that already uses an exact fingerprint name with a
- * different definition: it travels under an alias and the response side
- * restores the caller's original name.
+ * Live upstream probes show that free-tier requests on /inference/v1 must declare
+ * OpenCode's own `read` and `shell` tools with their exact descriptions and
+ * parameter schemas; stubbed descriptions, renamed schemas or tool_choice "none"
+ * are answered with 403 FreeTierError. Caller tools are sent untouched, except
+ * one that already uses an exact fingerprint name with a different definition:
+ * it travels under an alias and the response side restores the caller's original name.
  */
 
 /** Names required by the upstream free-tier gate. */

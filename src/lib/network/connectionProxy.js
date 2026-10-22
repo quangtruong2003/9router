@@ -82,6 +82,9 @@ export async function resolveConnectionProxyConfig(
     // path below reports strictProxy:false and the request silently leaves
     // over the direct IP — the leak strict mode exists to prevent (#4333).
     let poolStrictProxy = false;
+    // Declared at function scope: legacy/none returns below must see the pool
+    // id picked inside the if-block (ReferenceError → catch → strictProxy:false).
+    let selectedPoolId = proxyPoolId || null;
 
     /**
      * -----------------------------
@@ -89,7 +92,9 @@ export async function resolveConnectionProxyConfig(
      * -----------------------------
      */
     if (proxyPoolId) {
-      const proxyPool = await getProxyPoolById(proxyPoolId);
+      const poolIds = proxyPoolId.split(",").map((s) => s.trim()).filter(Boolean);
+      selectedPoolId = poolIds.length > 1 ? pickProxyPoolId(poolIds, "round-robin", providerSpecificData?.provider || "opencode") : (poolIds[0] || proxyPoolId);
+      const proxyPool = await getProxyPoolById(selectedPoolId);
 
       const proxyUrl = normalizeString(proxyPool?.proxyUrl);
       const noProxy = normalizeString(proxyPool?.noProxy);
@@ -110,7 +115,7 @@ export async function resolveConnectionProxyConfig(
           return {
             source: proxyPool.type,
 
-            proxyPoolId,
+            selectedPoolId,
             proxyPool,
 
             connectionProxyEnabled: false,
@@ -129,7 +134,7 @@ export async function resolveConnectionProxyConfig(
         return {
           source: "pool",
 
-          proxyPoolId,
+          selectedPoolId,
           proxyPool,
 
           connectionProxyEnabled: true,
@@ -153,7 +158,7 @@ export async function resolveConnectionProxyConfig(
       return {
         source: "legacy",
 
-        proxyPoolId: proxyPoolId || null,
+        proxyPoolId: selectedPoolId || proxyPoolId || null,
         proxyPool: null,
 
         strictProxy: poolStrictProxy,
@@ -170,7 +175,7 @@ export async function resolveConnectionProxyConfig(
     return {
       source: "none",
 
-      proxyPoolId: proxyPoolId || null,
+      proxyPoolId: selectedPoolId || proxyPoolId || null,
       proxyPool: null,
 
       strictProxy: poolStrictProxy,

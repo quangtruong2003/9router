@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import { DefaultExecutor } from "./default.js";
 import { resolveSessionId } from "../utils/sessionManager.js";
 import { isMuseSparkModel, isOpencodeFreeTierModel } from "../providers/models/helpers.js";
+import { applyFingerprintTools } from "../utils/opencodeFingerprint.js";
 import {
   normalizeResponsesInput,
   clampResponsesCallId,
@@ -16,6 +17,9 @@ const MAX_SESSION_LENGTH = 256;
 const RESPONSES_BASE_URL = "https://opencode.ai/zen/v1/responses";
 const MAX_TOOL_NAME_LEN = 128;
 const OPENCODE_UA = "opencode/1.18.31";
+// Same v2 CLI UA as the opencode free executor: since 2026-10-14 the free-tier
+// gate answers the v1 form with 403 FreeTierError, on Zen free models too.
+const OPENCODE_UA_V2 = "opencode/latest/2.0.26/cli";
 export const OPENCODE_SESSION_RE = /^ses_[0-9a-f]{12}[0-9A-Za-z]{14}$/;
 const BASE62_CHARS = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
 // Free-tier fingerprint (mirrors opencode executor, PR #4132): upstream 403s
@@ -28,6 +32,11 @@ function hasValidOpencodeVersion(ua) {
   const major = parseInt(m[1], 10);
   const minor = parseInt(m[2], 10);
   return major > 1 || (major === 1 && minor >= 17);
+}
+
+function hasValidOpencodeV2Version(ua) {
+  const m = String(ua || "").match(/^opencode\/[a-z0-9-]+\/(\d+)\.\d+\.\d+\/[a-z0-9-]+$/i);
+  return !!m && parseInt(m[1], 10) >= 2;
 }
 
 function unstableRandom() {
@@ -271,34 +280,35 @@ export class OpenCodeZenExecutor extends DefaultExecutor {
     const lower = {};
     for (const [k, v] of Object.entries(raw)) lower[k.toLowerCase()] = v;
     const downstreamUa = lower["user-agent"] || "";
-    // Free-tier gate: spoof the official client UA.
-    headers["User-Agent"] = hasValidOpencodeVersion(downstreamUa) ? downstreamUa : OPENCODE_UA;
-    headers["x-opencode-client"] = lower["x-opencode-client"] || "desktop";
+    // Free-tier gate: free models need the v2 CLI UA plus the full session
+    // header set (mirrors the opencode executor, live-verified); paid Zen
+    // keeps history.
+    const free = isOpencodeFreeTierModel(model);
+    const downstreamOk = free ? hasValidOpencodeV2Version(downstreamUa) : hasValidOpencodeVersion(downstreamUa);
+    headers["User-Agent"] = downstreamOk ? downstreamUa : (free ? OPENCODE_UA_V2 : OPENCODE_UA);
+    headers["x-opencode-client"] = lower["x-opencode-client"] || (free ? "cli" : "desktop");
     headers["x-opencode-project"] = lower["x-opencode-project"] || "global";
-    const prepared = credentials?.[SESSION_FIELD];
-    if (prepared) {
-      headers[SESSION_HEADER] = prepared;
-    } else {
-      const fallback = this.prepareRequestCredentials({ credentials });
-      headers[SESSION_HEADER] = fallback[SESSION_FIELD];
-    }
-    if (isOpencodeFreeTierModel(model)) {
-      // Free-tier models are gated behind the attested free-tier identity even
-      // on the keyed lane: a real oc_sk_* key answers 403 FreeTierError, while
-      // `Bearer public` + session/request ids succeed. Paid models keep the
-      // connection key untouched.
+    const session = credentials?.[SESSION_FIELD] || this.prepareRequestCredentials({ credentials })[SESSION_FIELD];
+    headers[SESSION_HEADER] = session;
+    if (free) {
       headers["Authorization"] = "Bearer public";
-      headers["x-opencode-request"] = generateRequestId();
+      headers["x-opencode-session-id"] = session;
+      headers["x-session-affinity"] = session;
+      headers["x-session-id"] = session;
     }
     return headers;
   }
 
   transformRequest(model, body, stream, credentials) {
     const out = super.transformRequest(model, body);
+    if (out && typeof out === "object" && model && !out.model) out.model = model;
     // Free-tier gate: upstream 403s stream:false even when everything else is valid.
     if (out && typeof out === "object") out.stream = true;
     if (!isResponsesModel(model || body?.model)) {
-      ensureChatFingerprintTools(out);
+      // Free models need the exact CLI tool schemas or the gate 403s;
+      // paid Zen keeps the legacy stub fingerprint.
+      if (isOpencodeFreeTierModel(model || body?.model)) applyFingerprintTools(out, false);
+      else ensureChatFingerprintTools(out);
       return out;
     }
     const normalized = normalizeResponsesInput(out.input);
@@ -322,7 +332,8 @@ export class OpenCodeZenExecutor extends DefaultExecutor {
     delete out.reasoning_effort;
     out.stream = true;
     out.store = false;
-    ensureResponsesFingerprintTools(out);
+    if (isOpencodeFreeTierModel(model || body?.model)) applyFingerprintTools(out, true);
+    else ensureResponsesFingerprintTools(out);
     normalizeResponsesTools(out);
     sanitizeResponsesItems(out);
     return out;

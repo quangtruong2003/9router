@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { getProviderConnectionById } from "@/models";
 import { isOpenAICompatibleProvider, isAnthropicCompatibleProvider } from "@/shared/constants/providers";
-import { GEMINI_CONFIG, ZED_HOSTED_CONFIG } from "@/lib/oauth/constants/oauth";
+import { GEMINI_CONFIG, ZED_HOSTED_CONFIG, ANTIGRAVITY_CONFIG } from "@/lib/oauth/constants/oauth";
 import { refreshGoogleToken, refreshCodexToken, updateProviderCredentials } from "@/sse/services/tokenRefresh";
 import { resolveOllamaLocalHost } from "open-sse/config/providers.js";
 import { getModelsByProviderId } from "open-sse/config/providerModels.js";
@@ -15,6 +15,9 @@ import { resolveZedModels } from "open-sse/shared/zedAuth.js";
 import { resolveClineModels, resolveClinepassModels } from "open-sse/services/clinepassModels.js";
 import { NOUS_MODELS_URL, normalizeNousModels } from "open-sse/services/nous.js";
 import codexProvider from "open-sse/providers/registry/codex.js";
+import { PROVIDER_MEDIA } from "open-sse/providers/index.js";
+import { FILTERS } from "../../suggested-models/filters.js";
+import { ANTIGRAVITY_IDE_BASE_URL, ANTIGRAVITY_IDE_USER_AGENT, ANTIGRAVITY_IDE_VERSION } from "open-sse/providers/shared.js";
 
 const GEMINI_CLI_MODELS_URL = "https://cloudcode-pa.googleapis.com/v1internal:fetchAvailableModels";
 
@@ -69,6 +72,27 @@ const appendCodexReviewModels = (models) => models.flatMap((model) => {
 });
 
 const parseCodexModels = (data) => appendCodexReviewModels(parseOpenAIStyleModels(data));
+
+// Registry-declared catalogs (modelsFetcher) for providers without a dedicated
+// resolver above. Curated FILTERS double as Load shaping where they exist
+// (provider-scoped catalogs like mimo-free, free-only lanes like opencode);
+// anything else parses as OpenAI-style id/name pairs.
+const parseRegistryFetcherModels = (type, data) => {
+  if (FILTERS[type]) {
+    const raw = data?.data ?? data?.models ?? data;
+    const arr = Array.isArray(raw) ? raw : (raw && typeof raw === "object" ? [raw] : []);
+    return FILTERS[type](arr);
+  }
+  const list = Array.isArray(data) ? data : (data?.data || data?.models || data?.results || []);
+  return (Array.isArray(list) ? list : [])
+    .map((m) => {
+      if (typeof m === "string") return { id: m, name: m };
+      const id = m?.id || m?.name;
+      if (!id) return null;
+      return { id, name: m?.name || m?.displayName || id };
+    })
+    .filter(Boolean);
+};
 
 const createOpenAIModelsConfig = (url) => ({
   url,
@@ -221,13 +245,27 @@ const PROVIDER_MODELS_CONFIG = {
     })
   },
   antigravity: {
-    url: "https://daily-cloudcode-pa.sandbox.googleapis.com/v1internal:models",
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    authHeader: "Authorization",
-    authPrefix: "Bearer ",
-    body: {},
-    parseResponse: (data) => data.models || []
+    customResolver: buildOAuthResolver({
+      refreshFn: (conn) => refreshGoogleToken(conn.refreshToken, ANTIGRAVITY_CONFIG.clientId, ANTIGRAVITY_CONFIG.clientSecret),
+      fetchFn: (token, conn) => {
+        const projectId = conn.projectId || conn.providerSpecificData?.projectId || conn.providerSpecificData?.cloudaicompanionProject;
+        const body = projectId ? { project: projectId } : {};
+        // Same verb the IDE + usage flow use; the old sandbox :models URL 404s.
+        return fetch(`${ANTIGRAVITY_IDE_BASE_URL}/v1internal:fetchAvailableModels`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "Authorization": `Bearer ${token}`,
+            "User-Agent": ANTIGRAVITY_IDE_USER_AGENT,
+            "X-Client-Name": "antigravity",
+            "X-Client-Version": ANTIGRAVITY_IDE_VERSION,
+          },
+          body: JSON.stringify(body),
+        });
+      },
+      parseFn: parseGeminiCliModels,
+      errorLabel: "Failed to fetch Antigravity models",
+    }),
   },
   github: {
     url: "https://api.githubcopilot.com/models",
@@ -494,6 +532,34 @@ const PROVIDER_MODELS_CONFIG = {
       errorLabel: "Failed to fetch Gemini CLI models"
     })
   },
+  "cloudflare-ai": {
+    customResolver: async (connection) => {
+      const accountId = connection.providerSpecificData?.accountId;
+      const token = connection.providerSpecificData?.copilotToken || connection.accessToken || connection.apiKey;
+      if (!accountId || !token) {
+        return { error: "Cloudflare connection needs an API token and Account ID", status: 401 };
+      }
+      const response = await fetch(`https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/models/search`, {
+        method: "GET",
+        headers: { "Content-Type": "application/json", "Authorization": `Bearer ${token}` },
+      });
+      if (!response.ok) {
+        const errorText = await response.text();
+        console.log("Error fetching models from cloudflare-ai:", errorText);
+        return { error: `Failed to fetch models: ${response.status}`, status: response.status };
+      }
+      const data = await response.json();
+      const result = Array.isArray(data?.result) ? data.result : [];
+      // The Load card is chat-model scoped: embeddings/audio/image entries
+      // would mis-save as llm customs, so keep Text Generation only.
+      // NOTE: the usable id is `name` ("@cf/..."); `id` is an internal UUID.
+      const models = result
+        .filter((m) => m?.task?.name === "Text Generation" && typeof m?.name === "string")
+        .map((m) => ({ id: m.name, name: m.name }));
+      if (!models.length) return { models: [], warning: "Cloudflare returned no text models." };
+      return { models };
+    },
+  },
   "grok-cli": {
     customResolver: async (connection) => {
       const proxy = await resolveConnectionProxyConfig(connection.providerSpecificData || {});
@@ -553,12 +619,14 @@ export async function GET(request, { params }) {
       return NextResponse.json({ error: "Connection not found" }, { status: 404 });
     }
 
-    if (isOpenAICompatibleProvider(connection.provider)) {
-      const baseUrl = connection.providerSpecificData?.baseUrl;
-      if (!baseUrl) {
-        return NextResponse.json({ error: "No base URL configured for OpenAI compatible provider" }, { status: 400 });
-      }
-      const url = `${baseUrl.replace(/\/$/, "")}/models`;
+    // A connection-level baseUrl (custom mirror/proxy) is queried directly.
+    // Without one, fall through to the dedicated resolver or registry catalog
+    // below — built-in providers keep their URL in the registry, not the connection.
+    const openAiBaseUrl = isOpenAICompatibleProvider(connection.provider)
+      ? connection.providerSpecificData?.baseUrl
+      : "";
+    if (openAiBaseUrl) {
+      const url = `${openAiBaseUrl.replace(/\/$/, "")}/models`;
       const response = await fetch(url, {
         method: "GET",
         headers: {
@@ -586,11 +654,11 @@ export async function GET(request, { params }) {
       });
     }
 
-    if (isAnthropicCompatibleProvider(connection.provider)) {
-      let baseUrl = connection.providerSpecificData?.baseUrl;
-      if (!baseUrl) {
-        return NextResponse.json({ error: "No base URL configured for Anthropic compatible provider" }, { status: 400 });
-      }
+    const anthropicBaseUrl = isAnthropicCompatibleProvider(connection.provider)
+      ? connection.providerSpecificData?.baseUrl
+      : "";
+    if (anthropicBaseUrl) {
+      let baseUrl = anthropicBaseUrl;
 
       baseUrl = baseUrl.replace(/\/$/, "");
       if (baseUrl.endsWith("/messages")) {
@@ -629,10 +697,40 @@ export async function GET(request, { params }) {
 
     const config = PROVIDER_MODELS_CONFIG[connection.provider];
     if (!config) {
-      return NextResponse.json(
-        { error: `Provider ${connection.provider} does not support models listing` },
-        { status: 400 }
-      );
+      // No dedicated resolver: fall back to the registry-declared catalog
+      // endpoint (modelsFetcher lives in PROVIDER_MEDIA), e.g. tokenrouter
+      // or opencode. Authenticated when the connection carries a key; public
+      // catalogs work without one.
+      const fetcher = PROVIDER_MEDIA[connection.provider]?.modelsFetcher;
+      if (!fetcher?.url) {
+        return NextResponse.json(
+          { error: `Provider ${connection.provider} does not support models listing` },
+          { status: 400 }
+        );
+      }
+      const fetcherToken = connection.providerSpecificData?.copilotToken || connection.accessToken || connection.apiKey;
+      const fetcherHeaders = { "Content-Type": "application/json" };
+      if (fetcherToken) fetcherHeaders["Authorization"] = `Bearer ${fetcherToken}`;
+      try {
+        const fetcherResponse = await fetch(fetcher.url, { method: "GET", headers: fetcherHeaders });
+        if (!fetcherResponse.ok) {
+          const errorText = await fetcherResponse.text();
+          console.log(`Error fetching models from ${connection.provider}:`, errorText);
+          return NextResponse.json(
+            { error: `Failed to fetch models: ${fetcherResponse.status}` },
+            { status: fetcherResponse.status }
+          );
+        }
+        const fetcherData = await fetcherResponse.json();
+        return NextResponse.json({
+          provider: connection.provider,
+          connectionId: connection.id,
+          models: parseRegistryFetcherModels(fetcher.type, fetcherData),
+        });
+      } catch (error) {
+        console.log(`Error fetching models from ${connection.provider}:`, error.message);
+        return NextResponse.json({ error: "Failed to fetch models" }, { status: 500 });
+      }
     }
 
     // Config-driven custom resolver path (OAuth refresh, non-OpenAI shape, etc.)

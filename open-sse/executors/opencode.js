@@ -1,12 +1,15 @@
 import crypto from "crypto";
+import https from "https";
+import net from "net";
 import { BaseExecutor } from "./base.js";
 import { PROVIDERS } from "../config/providers.js";
-import { MEMORY_CONFIG } from "../config/runtimeConfig.js";
+import { MEMORY_CONFIG, HTTP_STATUS } from "../config/runtimeConfig.js";
 import { getThinkingLevels } from "../providers/thinkingLevels.js";
 import { injectReasoningContent } from "../utils/reasoningContentInjector.js";
 import { resolveSessionId } from "../utils/sessionManager.js";
 import { isMuseSparkModel } from "../providers/models/helpers.js";
 import { applyFingerprintTools } from "../utils/opencodeFingerprint.js";
+import { applyOcEgress, flipOcEgress } from "../utils/ocEgress.js";
 import { ANTHROPIC_API_VERSION } from "../providers/shared.js";
 import {
   normalizeResponsesInput,
@@ -14,6 +17,52 @@ import {
   coerceResponsesArguments,
   coerceResponsesOutput,
 } from "../translator/formats/responsesApi.js";
+
+// Machine's real public IPv4, discovered once (direct https — intentionally
+// NOT the patched proxy-aware fetch, so we learn the home/public egress even
+// while the outbound proxy is enabled).
+let _publicIp = null;
+let _publicIpFetching = false;
+const PUBLIC_IP_PROBES = ["https://4.icanhazip.com", "https://ip.sb", "https://ifconfig.me/ip"];
+
+function discoverPublicIp() {
+  if (_publicIp || _publicIpFetching) return _publicIp;
+  _publicIpFetching = true;
+  const probe = (url, cb) => {
+    const req = https.get(url, { timeout: 4000 }, (res) => {
+      let d = "";
+      res.on("data", (c) => (d += c));
+      res.on("end", () => cb(d.trim()));
+    });
+    req.on("timeout", () => req.destroy());
+    req.on("error", () => cb(""));
+  };
+  const accept = (v) => /^(\d{1,3}\.){3}\d{1,3}$/.test(v);
+  probe(PUBLIC_IP_PROBES[0], (v) => {
+    if (accept(v)) { _publicIp = v; _publicIpFetching = false; }
+    else probe(PUBLIC_IP_PROBES[1], (v2) => {
+      if (accept(v2)) { _publicIp = v2; _publicIpFetching = false; }
+      else probe(PUBLIC_IP_PROBES[2], (v3) => {
+        if (accept(v3)) _publicIp = v3;
+        _publicIpFetching = false;
+      });
+    });
+  });
+  return _publicIp;
+}
+
+// Never forward loopback/private IPs upstream: the Zen rate limiter would put
+// every local 9router user into one shared "127.0.0.1"/LAN bucket that
+// exhausts immediately. Only real public IPs are forwarded as x-real-ip; for
+// loopback/private peers we fall back to the machine's own public IP.
+function isPrivateIp(ip) {
+  if (!ip || !net.isIP(ip)) return true;
+  if (ip === "::1" || ip.startsWith("127.") || ip.startsWith("::ffff:127.")) return true;
+  if (ip.startsWith("10.") || ip.startsWith("192.168.")) return true;
+  if (/^172\.(1[6-9]|2\d|3[01])\./.test(ip)) return true;
+  if (ip.startsWith("fc00:") || ip.startsWith("fe80:")) return true;
+  return false;
+}
 
 // OpenCode v2 UA shape: opencode/<channel>/<version>/<client>. Upstream rejects
 // the v1 "opencode/1.18.x" form with 403 FreeTierError since 2026-10-14.
@@ -373,12 +422,33 @@ export class OpenCodeExecutor extends BaseExecutor {
     return injectReasoningContent({ provider: this.provider, model, body });
   }
 
+  // Zen free tier is rate-limited per real egress IP (daily budget, reset UTC
+  // midnight). On 429, auto-flip egress mode once so the next request leaves
+  // from the other IP and gets a fresh budget. flipOcEgress() has a 60s
+  // cooldown so repeated 429s within a minute won't flap.
   async execute(args) {
-    return super.execute({ ...args, credentials: this.prepareRequestCredentials(args) });
+    applyOcEgress();
+    const prepared = { ...args, credentials: this.prepareRequestCredentials(args) };
+    const result = await super.execute(prepared);
+    if (result.response.status === HTTP_STATUS.RATE_LIMITED) {
+      const flipped = flipOcEgress();
+      if (flipped) {
+        applyOcEgress();
+        const retry = await super.execute(prepared);
+        if (retry.response.status !== HTTP_STATUS.RATE_LIMITED) {
+          return retry;
+        }
+        // still 429 on the other egress — force flip back bypassing cooldown
+        flipOcEgress(true);
+        applyOcEgress();
+      }
+    }
+    return result;
   }
 
-  // Free tier moved from /zen/v1 to /inference/v1 (OpenCode v2); /zen/v1 now
-  // answers every free request with 403 FreeTierError.
+  // Free tier moved from /zen/v1 to /inference/v1 (OpenCode v2); the v2 CLI UA
+  // and session headers this executor sends are only accepted on /inference,
+  // while /zen/v1 answers them with 403 FreeTierError.
   buildUrl(model) {
     const base = this.config.baseUrl;
     if (isResponsesModel(model)) return `${base}/inference/v1/responses`;
@@ -396,6 +466,12 @@ export class OpenCodeExecutor extends BaseExecutor {
 
     const session = credentials?.[SESSION_FIELD] || this.prepareRequestCredentials({ credentials })[SESSION_FIELD];
 
+    // Zen per-IP limiter reads x-real-ip; no header = one global "unknown"
+    // bucket shared worldwide. Only forward PUBLIC IPs: x-9r-real-ip is
+    // 127.0.0.1 for local clients (would share one loopback bucket).
+    const rawIp = (lower["x-9r-real-ip"] || lower["x-real-ip"] || "").trim();
+    const clientIp = rawIp && !isPrivateIp(rawIp) ? rawIp : (rawIp ? discoverPublicIp() : "");
+
     // Mirrors the v2 CLI. Upstream needs x-opencode-session-id next to
     // x-opencode-session, and rejects any x-opencode-request (v1 only) with 403.
     const headers = {
@@ -408,6 +484,7 @@ export class OpenCodeExecutor extends BaseExecutor {
       "x-session-affinity": session,
       "x-session-id": session,
       "x-opencode-project": lower["x-opencode-project"] || "global",
+      ...(clientIp ? { "x-real-ip": clientIp } : {}),
       "Accept": stream ? "text/event-stream" : "*/*",
     };
     if (url.endsWith("/messages")) headers["anthropic-version"] = ANTHROPIC_API_VERSION;

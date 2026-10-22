@@ -71,7 +71,7 @@ function CompatibleModelRow({ modelId, fullModel, copied, onCopy, onDeleteAlias,
   );
 }
 
-export default function CompatibleModelsSection({ providerStorageAlias, providerDisplayAlias, modelAliases, customModels, copied, onCopy, onDeleteAlias, onAddCustomModel, onDeleteCustomModel, connections, isAnthropic }) {
+export default function CompatibleModelsSection({ providerStorageAlias, providerDisplayAlias, modelAliases, customModels, copied, onCopy, onDeleteAlias, onAddCustomModel, onDeleteCustomModel, connections, isAnthropic, modelSearch = "" }) {
   const [newModel, setNewModel] = useState("");
   const [adding, setAdding] = useState(false);
   const [importing, setImporting] = useState(false);
@@ -102,6 +102,12 @@ export default function CompatibleModelsSection({ providerStorageAlias, provider
     providerAlias: providerStorageAlias,
     type: "llm",
   });
+  const searchQuery = (modelSearch || "").trim().toLowerCase();
+  const visibleModels = !searchQuery ? allModels : allModels.filter(({ id, alias }) =>
+    [id, alias, `${providerStorageAlias}/${id}`]
+      .filter(Boolean)
+      .some((text) => String(text).toLowerCase().includes(searchQuery))
+  );
 
   const handleAdd = async () => {
     if (!newModel.trim() || adding) return;
@@ -113,8 +119,8 @@ export default function CompatibleModelsSection({ providerStorageAlias, provider
 
     setAdding(true);
     try {
-      await onAddCustomModel(modelId);
-      setNewModel("");
+      const saved = await onAddCustomModel(modelId);
+      if (saved) setNewModel("");
     } catch (error) {
       console.log("Error adding model:", error);
     } finally {
@@ -145,8 +151,8 @@ export default function CompatibleModelsSection({ providerStorageAlias, provider
         const modelId = model.id || model.name || model.model;
         if (!modelId) continue;
         if (allModels.some((entry) => entry.id === modelId)) continue;
-        await onAddCustomModel(modelId);
-        importedCount += 1;
+        const saved = await onAddCustomModel(modelId);
+        if (saved) importedCount += 1;
       }
       if (importedCount === 0) {
         alert("No new models were added.");
@@ -193,9 +199,9 @@ export default function CompatibleModelsSection({ providerStorageAlias, provider
         </p>
       )}
 
-      {allModels.length > 0 && (
+      {visibleModels.length > 0 && (
         <div className="flex flex-col gap-3">
-          {allModels.map(({ id, alias, source }) => (
+          {visibleModels.map(({ id, alias, source }) => (
             <CompatibleModelRow
               key={`${source}-${providerStorageAlias}/${id}`}
               modelId={id}
@@ -229,4 +235,5 @@ CompatibleModelsSection.propTypes = {
     isActive: PropTypes.bool,
   })).isRequired,
   isAnthropic: PropTypes.bool,
+  modelSearch: PropTypes.string,
 };

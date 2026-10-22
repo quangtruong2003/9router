@@ -11,6 +11,29 @@ import { OAUTH_PROVIDERS, APIKEY_PROVIDERS, FREE_PROVIDERS, FREE_TIER_PROVIDERS,
 import { parseSearchQuery, matchesSearch } from "@/shared/utils/modelSearchFilter";
 import { getDeactivatedProviderIds } from "@/shared/utils/connectionStatus";
 
+// Picker search is persisted globally (one query for the picker) so reopening
+// or reloading keeps it; clearing the box removes the stored key.
+const MODEL_SELECT_SEARCH_KEY = "9router:model-select-search";
+
+const loadModelSelectSearch = () => {
+  try {
+    if (typeof window === "undefined" || !window.localStorage) return "";
+    return window.localStorage.getItem(MODEL_SELECT_SEARCH_KEY) || "";
+  } catch {
+    return "";
+  }
+};
+
+const saveModelSelectSearch = (value) => {
+  try {
+    if (typeof window === "undefined" || !window.localStorage) return;
+    if (value) window.localStorage.setItem(MODEL_SELECT_SEARCH_KEY, value);
+    else window.localStorage.removeItem(MODEL_SELECT_SEARCH_KEY);
+  } catch {
+    // Private mode etc: in-memory state still works, persistence is best-effort.
+  }
+};
+
 // Provider order: OAuth first, then Free Tier, then API Key (matches dashboard/providers)
 const PROVIDER_ORDER = [
   ...Object.keys(OAUTH_PROVIDERS),
@@ -130,7 +153,21 @@ export default function ModelSelectModal({
   }, [effectiveConnections]);
 
   const { getCaps } = useModelCaps();
-  const [searchQuery, setSearchQuery] = useState("");
+  const [searchQuery, setSearchQuery] = useState(() => loadModelSelectSearch());
+  // Provider groups start collapsed (even with search results); searching only
+  // filters which groups/rows are shown, expanding stays manual.
+  const [expandedProviders, setExpandedProviders] = useState([]);
+  const toggleProviderGroup = (providerId) => {
+    setExpandedProviders((prev) => prev.includes(providerId) ? prev.filter((id) => id !== providerId) : [...prev, providerId]);
+  };
+  const handleSearchChange = (value) => {
+    setSearchQuery(value);
+    saveModelSelectSearch(value);
+  };
+  const clearSearchQuery = () => {
+    setSearchQuery("");
+    saveModelSelectSearch("");
+  };
   const [combos, setCombos] = useState([]);
   const [providerNodes, setProviderNodes] = useState([]);
   const [customModels, setCustomModels] = useState([]);
@@ -611,17 +648,13 @@ export default function ModelSelectModal({
 
     if (closeOnSelect) {
       onClose();
-      setSearchQuery("");
     }
   };
 
   return (
     <Modal
       isOpen={isOpen}
-      onClose={() => {
-        onClose();
-        setSearchQuery("");
-      }}
+      onClose={onClose}
       title={title}
       size={size}
       className="p-4!"
@@ -651,7 +684,8 @@ export default function ModelSelectModal({
                 : "Search models (e.g. claude -haiku, !embed, /regex/)..."
             }
             value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
+            onChange={(e) => handleSearchChange(e.target.value)}
+            onKeyDown={(e) => { if (e.key === "Escape") clearSearchQuery(); }}
             className="w-full pl-8 pr-20 py-1.5 bg-surface border border-border rounded text-xs focus:outline-none focus:ring-1 focus:ring-primary/50"
           />
           <div className="absolute right-2 top-1/2 -translate-y-1/2 flex items-center gap-1">
@@ -668,9 +702,10 @@ export default function ModelSelectModal({
             {searchQuery && (
               <button
                 type="button"
-                onClick={() => setSearchQuery("")}
+                onClick={clearSearchQuery}
                 className="text-text-muted hover:text-text-main cursor-pointer p-0.5 rounded"
                 title="Clear search"
+                aria-label="Clear search"
               >
                 <span className="material-symbols-outlined text-[14px] leading-none">close</span>
               </button>
@@ -754,47 +789,60 @@ export default function ModelSelectModal({
         {Object.entries(filteredGroups).map(([providerId, group]) => {
           const wildcardValue = `${group.alias || providerId}/*`;
           const isWildcardAdded = allowProviderWildcard && addedModelValues.includes(wildcardValue);
+          const expanded = expandedProviders.includes(providerId);
 
           return (
-            <div key={providerId}>
-              {/* Provider header */}
-              <div className="flex items-center gap-1.5 mb-1.5 sticky top-0 bg-surface py-0.5 z-10">
-                <ProviderIcon
-                  src={`/providers/${providerId}.png`}
-                  alt={group.name}
-                  size={14}
-                  fallbackText={(group.name || providerId).slice(0, 2).toUpperCase()}
-                  fallbackColor={group.color}
-                />
-                {allowProviderWildcard ? (
-                  <button
-                    type="button"
-                    onClick={() => handleSelect({ value: wildcardValue, name: wildcardValue })}
-                    title={isWildcardAdded ? `Click to remove wildcard ${wildcardValue}` : `Click to allow all models from ${group.name} (${wildcardValue})`}
-                    className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-xs font-medium transition-all cursor-pointer border ${
-                      isWildcardAdded
-                        ? "bg-primary text-white border-primary shadow-2xs hover:bg-primary-hover"
-                        : "text-primary border-transparent hover:bg-primary/10 hover:border-primary/20"
-                    }`}
-                  >
-                    {isWildcardAdded && (
-                      <span className="material-symbols-outlined leading-none text-[12px]">check</span>
-                    )}
-                    <span>{group.name}</span>
-                    <span className={`text-[10px] font-mono px-1 py-0.2 rounded ${isWildcardAdded ? "bg-white/20 text-white" : "text-text-muted bg-sidebar border border-border/50"}`}>
-                      {wildcardValue}
-                    </span>
-                  </button>
-                ) : (
-                  <span className="text-xs font-medium text-primary">
-                    {group.name}
-                  </span>
-                )}
-                <span className="text-[10px] text-text-muted">
-                  ({group.models.length})
+          <div key={providerId}>
+            {/* Provider header: chevron toggles the group (collapsed by default) */}
+            <div className="flex items-center gap-1.5 mb-1.5 sticky top-0 bg-surface py-0.5 z-10">
+              <button
+                type="button"
+                onClick={() => toggleProviderGroup(providerId)}
+                aria-expanded={expanded}
+                title={expanded ? "Collapse" : "Expand"}
+                className="text-primary cursor-pointer p-0.5 rounded leading-none"
+              >
+                <span className="material-symbols-outlined text-[14px] leading-none">
+                  {expanded ? "expand_less" : "expand_more"}
                 </span>
-              </div>
+              </button>
+              <ProviderIcon
+                src={`/providers/${providerId}.png`}
+                alt={group.name}
+                size={14}
+                fallbackText={(group.name || providerId).slice(0, 2).toUpperCase()}
+                fallbackColor={group.color}
+              />
+              {allowProviderWildcard ? (
+                <button
+                  type="button"
+                  onClick={() => handleSelect({ value: wildcardValue, name: wildcardValue })}
+                  title={isWildcardAdded ? `Click to remove wildcard ${wildcardValue}` : `Click to allow all models from ${group.name} (${wildcardValue})`}
+                  className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-xs font-medium transition-all cursor-pointer border ${
+                    isWildcardAdded
+                      ? "bg-primary text-white border-primary shadow-2xs hover:bg-primary-hover"
+                      : "text-primary border-transparent hover:bg-primary/10 hover:border-primary/20"
+                  }`}
+                >
+                  {isWildcardAdded && (
+                    <span className="material-symbols-outlined leading-none text-[12px]">check</span>
+                  )}
+                  <span>{group.name}</span>
+                  <span className={`text-[10px] font-mono px-1 py-0.2 rounded ${isWildcardAdded ? "bg-white/20 text-white" : "text-text-muted bg-sidebar border border-border/50"}`}>
+                    {wildcardValue}
+                  </span>
+                </button>
+              ) : (
+                <span className="text-xs font-medium text-primary">
+                  {group.name}
+                </span>
+              )}
+              <span className="text-[10px] text-text-muted">
+                ({group.models.length})
+              </span>
+            </div>
 
+            {expanded && (
             <div className="flex flex-wrap gap-1.5">
               {group.models.map((model) => {
                 const isSelected = selectedModel === model.value;
@@ -842,9 +890,10 @@ export default function ModelSelectModal({
                 );
               })}
             </div>
+            )}
           </div>
-        );
-      })}
+          );
+        })}
 
       {Object.keys(filteredGroups).length === 0 && filteredCombos.length === 0 && (
         <div className="text-center py-4 text-text-muted">

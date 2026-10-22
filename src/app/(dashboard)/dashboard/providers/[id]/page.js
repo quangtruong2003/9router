@@ -38,6 +38,40 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+// Per-provider Available Models search: the query is persisted to localStorage
+// so a revisit/reload restores it; clearing the box removes the stored key.
+const MODEL_SEARCH_KEY_PREFIX = "9router:model-search:";
+
+const getModelSearchKey = (providerAlias) => `${MODEL_SEARCH_KEY_PREFIX}${providerAlias || ""}`;
+
+const loadModelSearch = (providerAlias) => {
+  try {
+    if (typeof window === "undefined" || !window.localStorage) return "";
+    return window.localStorage.getItem(getModelSearchKey(providerAlias)) || "";
+  } catch {
+    return "";
+  }
+};
+
+const saveModelSearch = (providerAlias, value) => {
+  try {
+    if (typeof window === "undefined" || !window.localStorage) return;
+    const key = getModelSearchKey(providerAlias);
+    if (value) window.localStorage.setItem(key, value);
+    else window.localStorage.removeItem(key);
+  } catch {
+    // Private mode etc: in-memory state still works, persistence is best-effort.
+  }
+};
+
+const matchesModelQuery = (model, query) => {
+  const q = (query || "").trim().toLowerCase();
+  if (!q) return true;
+  return [model?.id, model?.name, model?.alias, model?.fullModel]
+    .filter(Boolean)
+    .some((text) => String(text).toLowerCase().includes(q));
+};
+
 export default function ProviderDetailPage() {
   const params = useParams();
   const router = useRouter();
@@ -89,6 +123,9 @@ export default function ProviderDetailPage() {
   const stopOneByOneRef = useRef(false);
   const [importingQoderModels, setImportingQoderModels] = useState(false);
   const [importingClineModels, setImportingClineModels] = useState(false);
+  const [loadingModels, setLoadingModels] = useState(false);
+  const [modelSearch, setModelSearch] = useState("");
+  const searchInputRef = useRef(null);
   const { copied, copy } = useCopyToClipboard();
 
   const AG_RISK_STORAGE_KEY = "ag_risk_confirmed";
@@ -185,6 +222,13 @@ export default function ProviderDetailPage() {
     return levels && levels.includes(thinkingMode) ? thinkingMode : null;
   };
   const providerStorageAlias = isCompatible ? providerId : providerAlias;
+  // Restore this provider's persisted search query on mount and when switching
+  // providers (the component instance is reused across [id] navigations).
+  // Syncing from the external localStorage store is the sanctioned effect use.
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setModelSearch(loadModelSearch(providerStorageAlias));
+  }, [providerStorageAlias]);
   // Union of levels across this provider's reasoning models — drives the level picker options.
   // Include custom models too (e.g. manually added gpt-5.6-sol → max).
   const providerThinkingLevels = (() => {
@@ -575,9 +619,12 @@ export default function ProviderDetailPage() {
       } else {
         const data = await res.json();
         alert(data.error || "Failed to add custom model");
+        return false;
       }
+      return true;
     } catch (error) {
       console.log("Error adding custom model:", error);
+      return false;
     }
   };
 
@@ -632,8 +679,8 @@ export default function ProviderDetailPage() {
           continue;
         }
 
-        await handleAddCustomModel(cleanModelId, "llm", providerStorageAlias);
-        importedCount += 1;
+        const saved = await handleAddCustomModel(cleanModelId, "llm", providerStorageAlias);
+        if (saved) importedCount += 1;
       }
       
       if (importedCount === 0) {
@@ -680,8 +727,8 @@ export default function ProviderDetailPage() {
         if (alreadyExists) {
           continue;
         }
-        await handleAddCustomModel(modelId, "llm", providerStorageAlias);
-        importedCount += 1;
+        const saved = await handleAddCustomModel(modelId, "llm", providerStorageAlias);
+        if (saved) importedCount += 1;
       }
       if (importedCount === 0) {
         alert(translate("All models already exist, no new models added"));
@@ -693,6 +740,85 @@ export default function ProviderDetailPage() {
       alert(translate("Error fetching models") + ": " + error.message);
     } finally {
       setImportingClineModels(false);
+    }
+  };
+
+  const handleModelSearchChange = (value) => {
+    setModelSearch(value);
+    saveModelSearch(providerStorageAlias, value);
+  };
+
+  const clearModelSearch = () => {
+    setModelSearch("");
+    saveModelSearch(providerStorageAlias, "");
+    searchInputRef.current?.focus();
+  };
+
+  // Fetch the provider's live /models catalog and persist every model not yet
+  // present. Merge-only: existing custom models and aliases are never removed.
+  // New models go in one bulk request instead of one POST per model.
+  const handleLoadModels = async () => {
+    if (loadingModels) return;
+    const activeConnection = connections.find((conn) => conn.isActive !== false);
+    if (!activeConnection) {
+      alert(translate("Please add an active connection first"));
+      return;
+    }
+    setLoadingModels(true);
+    try {
+      const res = await fetch(`/api/providers/${activeConnection.id}/models`);
+      const data = await res.json();
+      if (!res.ok) {
+        alert(data.error || translate("Failed to fetch models"));
+        return;
+      }
+      const fetched = data.models || [];
+      if (fetched.length === 0) {
+        alert(translate("No models returned"));
+        return;
+      }
+      const newModels = [];
+      // Live catalogs often overlap the static list — saving those would
+      // duplicate the built-in rows as custom models.
+      const builtInIds = new Set([...models, ...kiloFreeModels].map((m) => m?.id).filter(Boolean));
+      for (const model of fetched) {
+        const modelId = model.id || model.name;
+        if (!modelId) continue;
+        const alreadyExists = customModels.some(
+          (entry) => entry.providerAlias === providerStorageAlias && entry.id === modelId && (entry.kind || entry.type || "llm") === "llm"
+        ) || Object.values(modelAliases).includes(`${providerStorageAlias}/${modelId}`);
+        if (alreadyExists || builtInIds.has(modelId)) {
+          continue;
+        }
+        newModels.push(modelId);
+      }
+      if (newModels.length === 0) {
+        alert(translate("All models already exist, no new models added"));
+        return;
+      }
+      const saveRes = await fetch("/api/models/custom", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ providerAlias: providerStorageAlias, models: newModels.map((modelId) => ({ id: modelId, type: "llm" })) }),
+      });
+      const saved = await saveRes.json();
+      if (!saveRes.ok) {
+        alert(saved.error || "Failed to add custom model");
+        return;
+      }
+      await fetchCustomModels();
+      if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent("customModelChanged"));
+      const importedCount = typeof saved.added === "number" ? saved.added : newModels.length;
+      if (importedCount === 0) {
+        alert(translate("All models already exist, no new models added"));
+      } else {
+        alert(translate("Successfully added") + ` ${importedCount} ` + translate("models"));
+      }
+    } catch (error) {
+      console.log("Error loading provider models:", error);
+      alert(translate("Error fetching models") + ": " + error.message);
+    } finally {
+      setLoadingModels(false);
     }
   };
 
@@ -1174,6 +1300,7 @@ export default function ProviderDetailPage() {
           onDeleteCustomModel={(modelId) => handleDeleteCustomModel(modelId, "llm", providerStorageAlias)}
           connections={connections}
           isAnthropic={isAnthropicCompatible}
+          modelSearch={modelSearch}
         />
       );
     }
@@ -1193,11 +1320,30 @@ export default function ProviderDetailPage() {
       builtInModels: models,
       type: "llm",
     });
+    // Available Models search: filter every row group, keep action buttons.
+    const searchActive = modelSearch.trim() !== "";
+    const filteredCustomModelRows = customModelRows.filter((m) => matchesModelQuery(m, modelSearch));
+    const filteredDisplayModels = displayModels.filter((m) => matchesModelQuery(m, modelSearch));
+    const filteredDisabledModels = disabledDisplayModels.filter((m) => matchesModelQuery(m, modelSearch));
+    const addedFullModels = new Set([
+      ...Object.values(modelAliases),
+      ...customModelRows.map((model) => model.fullModel),
+    ]);
+    const hardcodedIds = new Set(models.map((m) => m.id));
+    const suggestedNotAdded = suggestedModels.filter(
+      (m) => !addedFullModels.has(`${providerStorageAlias}/${m.id}`) && !hardcodedIds.has(m.id) && matchesModelQuery({ id: m.id, name: m.name }, modelSearch)
+    );
+    const anyModelMatch = filteredCustomModelRows.length > 0 || filteredDisplayModels.length > 0 || filteredDisabledModels.length > 0 || suggestedNotAdded.length > 0;
 
     return (
       <div className="flex flex-wrap gap-3">
+        {searchActive && !anyModelMatch && (
+          <div className="w-full rounded-lg border border-dashed border-border px-3 py-4 text-center text-xs text-text-muted">
+            {translate("No models match")} &ldquo;{modelSearch.trim()}&rdquo;.
+          </div>
+        )}
         {/* Custom models first */}
-        {customModelRows.map((model) => (
+        {filteredCustomModelRows.map((model) => (
           <ModelRow
             key={`${model.source}-${model.fullModel}`}
             model={{ id: model.id, name: model.name }}
@@ -1223,7 +1369,7 @@ export default function ProviderDetailPage() {
           />
         ))}
 
-        {displayModels.map((model) => {
+        {filteredDisplayModels.map((model) => {
           const fullModel = `${providerStorageAlias}/${model.id}`;
           const oldFormatModel = `${providerId}/${model.id}`;
           const existingAlias = Object.entries(modelAliases).find(
@@ -1260,7 +1406,7 @@ export default function ProviderDetailPage() {
         </button>
 
         {/* Import Qoder models button — only show for qoder/qoder-cn provider */}
-        {(providerId === "qoder" || providerId === "qoder-cn") && connections.some((conn) => conn.isActive !== false) && (
+        {(providerId === "qoder" || providerId === "qoder-cn") && !searchActive && connections.some((conn) => conn.isActive !== false) && (
           <button
             onClick={handleImportQoderModels}
             disabled={importingQoderModels}
@@ -1274,7 +1420,7 @@ export default function ProviderDetailPage() {
         )}
 
         {/* Import Cline /models catalog button — only show for cline and clinepass providers */}
-        {(providerId === "cline" || providerId === "clinepass") && connections.some((conn) => conn.isActive !== false) && (
+        {(providerId === "cline" || providerId === "clinepass") && !searchActive && connections.some((conn) => conn.isActive !== false) && (
           <button
             onClick={handleImportClineModels}
             disabled={importingClineModels}
@@ -1289,20 +1435,12 @@ export default function ProviderDetailPage() {
 
         {/* Suggested models from provider API — show only models not yet added */}
         {suggestedModels.length > 0 && (() => {
-          const addedFullModels = new Set([
-            ...Object.values(modelAliases),
-            ...customModelRows.map((model) => model.fullModel),
-          ]);
-          const hardcodedIds = new Set(models.map((m) => m.id));
-          const notAdded = suggestedModels.filter(
-            (m) => !addedFullModels.has(`${providerStorageAlias}/${m.id}`) && !hardcodedIds.has(m.id)
-          );
-          if (notAdded.length === 0) return null;
+          if (suggestedNotAdded.length === 0) return null;
           return (
             <div className="w-full mt-2">
               <p className="text-xs text-text-muted mb-2">Suggested free models (≥200k context):</p>
               <div className="flex flex-wrap gap-2">
-                {notAdded.map((m) => (
+                {suggestedNotAdded.map((m) => (
                   <button
                     key={m.id}
                     onClick={async () => {
@@ -1321,11 +1459,11 @@ export default function ProviderDetailPage() {
         })()}
 
         {/* Disabled models — restorable */}
-        {disabledDisplayModels.length > 0 && (
+        {filteredDisabledModels.length > 0 && (
           <div className="w-full mt-2">
-            <p className="text-xs text-text-muted mb-2">Disabled models ({disabledDisplayModels.length}):</p>
+            <p className="text-xs text-text-muted mb-2">Disabled models ({filteredDisabledModels.length}):</p>
             <div className="flex flex-wrap gap-2">
-              {disabledDisplayModels.map((m) => (
+              {filteredDisabledModels.map((m) => (
                 <button
                   key={m.id}
                   onClick={() => handleEnableModel(m.id)}
@@ -1777,14 +1915,66 @@ export default function ProviderDetailPage() {
               </select>
             )}
           </div>
-          {!isCompatible && (() => {
+          <div className="flex gap-2">
+            <div className="relative self-center">
+              <span className="material-symbols-outlined pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 text-sm text-text-muted">
+                search
+              </span>
+              <input
+                ref={searchInputRef}
+                value={modelSearch}
+                onChange={(e) => handleModelSearchChange(e.target.value)}
+                onKeyDown={(e) => { if (e.key === "Escape") clearModelSearch(); }}
+                placeholder={translate("Search models...")}
+                aria-label={translate("Search models")}
+                className="w-36 rounded-md border border-border bg-background py-1 pl-7 pr-7 text-xs focus:border-primary focus:outline-none sm:w-48"
+              />
+              {modelSearch && (
+                <button
+                  onClick={clearModelSearch}
+                  title={translate("Clear search")}
+                  aria-label={translate("Clear search")}
+                  className="absolute right-1.5 top-1/2 -translate-y-1/2 text-text-muted transition-colors hover:text-primary"
+                >
+                  <span className="material-symbols-outlined text-sm">close</span>
+                </button>
+              )}
+            </div>
+            {(() => {
+              const builtinPool = !isCompatible
+                ? [...models, ...kiloFreeModels.filter((fm) => !models.some((m) => m.id === fm.id))]
+                    .filter((m) => { const k = getModelKind(m); return !k || k === "llm"; })
+                : [];
+              const pool = [
+                ...getProviderCustomModelRows({ customModels, modelAliases, providerAlias: providerStorageAlias, ...(isCompatible ? {} : { builtInModels: models }), type: "llm" }),
+                ...builtinPool,
+              ];
+              const matchedModelCount = pool.filter((m) => matchesModelQuery(m, modelSearch)).length;
+              if (!modelSearch.trim()) return null;
+              return (
+                <span className="self-center whitespace-nowrap text-xs text-text-muted">
+                  {matchedModelCount}/{pool.length}
+                </span>
+              );
+            })()}
+            <Button
+              size="sm"
+              variant="secondary"
+              icon="download"
+              onClick={handleLoadModels}
+              disabled={loadingModels || !connections.some((conn) => conn.isActive !== false)}
+              title={translate("Fetch the latest models from this provider and save new ones")}
+            >
+              {loadingModels ? translate("Loading...") : translate("Load Models")}
+            </Button>
+            {!isCompatible && (() => {
             const allIds = [
               ...models,
               ...kiloFreeModels.filter((fm) => !models.some((m) => m.id === fm.id)),
             ].filter((m) => { const k = getModelKind(m); return !k || k === "llm"; }).map((m) => m.id);
             const activeIds = allIds.filter((id) => !disabledModelIds.includes(id));
             return (
-              <div className="flex gap-2">
+              <>
                 {disabledModelIds.length > 0 && (
                   <Button size="sm" variant="secondary" icon="restart_alt" onClick={handleEnableAll}>
                     Active All
@@ -1795,9 +1985,10 @@ export default function ProviderDetailPage() {
                     Disable All
                   </Button>
                 )}
-              </div>
+              </>
             );
           })()}
+          </div>
         </div>
         {!!modelsTestError && (
           <div className="mb-3">
@@ -1930,8 +2121,9 @@ export default function ProviderDetailPage() {
           onSave={async (modelId, caps, transport) => {
             // caps.stt is a UI-only flag; the API accepts transports only on
             // type "stt" records, so the save derives the type from it.
-            await handleAddCustomModel(modelId, caps?.stt ? "stt" : "llm", providerStorageAlias, caps, transport);
-            setShowAddCustomModel(false);
+            const saved = await handleAddCustomModel(modelId, caps?.stt ? "stt" : "llm", providerStorageAlias, caps, transport);
+            if (saved) setShowAddCustomModel(false);
+            return saved;
           }}
           onClose={() => setShowAddCustomModel(false)}
         />

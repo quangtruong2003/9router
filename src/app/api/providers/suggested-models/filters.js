@@ -3,8 +3,13 @@ import { normalizeNousFreeModels } from "open-sse/services/nous.js";
 // Free OpenCode models that don't use the "-free" id suffix
 const KNOWN_FREE_OPENCODE_MODELS = ["big-pickle"];
 
-// Upstream returns "Model is unavailable" for this id (2026-09-02) — re-enable when fixed
-const DEAD_FREE_OPENCODE_MODELS = new Set(["deepseek-v4-flash-free"]);
+// Upstream returns "Model is unavailable" or "ModelDeprecated" for these ids
+const DEAD_FREE_OPENCODE_MODELS = new Set([
+  "deepseek-v4-flash-free",
+  "mimo-v2.5-free",
+  "muse-spark-1.2-contributor-free",
+  "muse-spark-1.3-contributor-free",
+]);
 
 export const FILTERS = {
   "openrouter-free": (models) =>
@@ -57,4 +62,11 @@ export const FILTERS = {
       .sort((a, b) => String(a.id).localeCompare(String(b.id))),
 
   "nous-free": normalizeNousFreeModels,
+  // Generic OpenAI-style catalogs ({data:[{id,name}]}) — used by registry
+  // modelsFetcher entries typed "openai". Key-gated endpoints answer 401
+  // without a key and the route returns [] quietly (same as before).
+  "openai": (models) =>
+    (Array.isArray(models) ? models : [])
+      .filter((m) => typeof m?.id === "string" && m.id.trim() !== "")
+      .map((m) => ({ id: m.id, name: m.name || m.id })),
 };

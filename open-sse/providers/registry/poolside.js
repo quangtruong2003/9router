@@ -23,6 +23,7 @@ export default {
     baseUrl: "https://inference.poolside.ai/v1/chat/completions",
     validateUrl: "https://inference.poolside.ai/v1/models",
   },
+  modelsFetcher: { url: "https://inference.poolside.ai/v1/models", type: "openai" },
   models: [
     { id: "poolside/laguna-s-2.1", name: "Laguna S 2.1" },
     { id: "poolside/laguna-xs-2.1", name: "Laguna XS 2.1" },

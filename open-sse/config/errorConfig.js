@@ -67,12 +67,16 @@ export const ERROR_RULES = [
   { text: "quota exceeded",           backoff: true },
   { text: "capacity",                 backoff: true },
   { text: "overloaded",               backoff: true },
+  { text: "deprecated",               cooldownMs: MAX_RATE_LIMIT_COOLDOWN_MS },
+  { text: "freetiererror",            cooldownMs: COOLDOWN.long },
+  { text: "free tier can only be used", cooldownMs: COOLDOWN.long },
 
   // --- Status-based rules (fallback when text doesn't match) ---
   { status: 401, cooldownMs: COOLDOWN.long },
   { status: 402, cooldownMs: COOLDOWN.long },
   { status: 403, cooldownMs: COOLDOWN.long },
   { status: 404, cooldownMs: COOLDOWN.long },
+  { status: 410, cooldownMs: MAX_RATE_LIMIT_COOLDOWN_MS },
   { status: 429, backoff: true },
 ];
 

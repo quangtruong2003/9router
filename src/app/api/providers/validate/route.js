@@ -424,6 +424,15 @@ export async function POST(request) {
           break;
         }
 
+        case "opencode-zen": {
+          const res = await fetch("https://opencode.ai/zen/v1/models", {
+            headers: { "Authorization": `Bearer ${apiKey}` },
+            signal: AbortSignal.timeout(8000),
+          });
+          isValid = res.ok;
+          break;
+        }
+
         case "opencode-go": {
           const res = await fetch("https://opencode.ai/zen/go/v1/chat/completions", {
             method: "POST",

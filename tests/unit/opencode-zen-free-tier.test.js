@@ -3,9 +3,10 @@ import { OpenCodeZenExecutor } from "../../open-sse/executors/opencode-zen.js";
 import { OPENCODE_SESSION_RE } from "../../open-sse/executors/opencode-zen.js";
 import { isOpencodeFreeTierModel } from "../../open-sse/providers/models/helpers.js";
 
-// Upstream 403s free-tier models on the keyed lane when the request carries a
-// real oc_sk_* key (FreeTierError: "can only be used from within OpenCode").
-// The executor must switch those to the attested `Bearer public` identity.
+// Upstream 403s free-tier models on the keyed lane unless the request mirrors
+// the v2 CLI (v2 UA + full session header set + exact read/shell tools, no
+// x-opencode-request). Live-verified; the connection key is preserved.
+// See also tests/unit/opencode-zen-free.test.js.
 
 function preparedCredentials(executor, overrides = {}) {
   const body = { messages: [{ role: "user", content: "hi" }] };
@@ -59,13 +60,17 @@ describe("isOpencodeFreeTierModel", () => {
 });
 
 describe("OpenCodeZenExecutor free-tier auth", () => {
-  it("sends Bearer public + session + request ids for free-tier models", () => {
+  it("uses attested Bearer public and sends the v2 session set for free-tier models", () => {
     const headers = headersFor("mimo-v2.6-flash-free");
     expect(headers["Authorization"]).toBe("Bearer public");
-    expect(headers["x-opencode-session"]).toMatch(OPENCODE_SESSION_RE);
-    expect(headers["x-opencode-request"]).toMatch(/^msg_[0-9a-f]{12}[0-9A-Za-z]{14}$/);
-    expect(headers["x-opencode-client"]).toBe("desktop");
-    expect(headers["User-Agent"]).toMatch(/opencode\/\d+\.\d+/i);
+    const session = headers["x-opencode-session"];
+    expect(session).toMatch(OPENCODE_SESSION_RE);
+    expect(headers["x-opencode-session-id"]).toBe(session);
+    expect(headers["x-session-affinity"]).toBe(session);
+    expect(headers["x-session-id"]).toBe(session);
+    expect(headers["x-opencode-client"]).toBe("cli");
+    expect(headers["User-Agent"]).toBe("opencode/latest/2.0.26/cli");
+    expect("x-opencode-request" in headers).toBe(false);
   });
 
   it("does the same for responses-endpoint free models", () => {
@@ -74,7 +79,8 @@ describe("OpenCodeZenExecutor free-tier auth", () => {
       {},
     );
     expect(headers["Authorization"]).toBe("Bearer public");
-    expect(headers["x-opencode-request"]).toMatch(/^msg_/);
+    expect(headers["x-opencode-session-id"]).toBe(headers["x-opencode-session"]);
+    expect("x-opencode-request" in headers).toBe(false);
   });
 
   it("keeps the connection key for paid models", () => {

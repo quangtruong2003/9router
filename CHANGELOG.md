@@ -1,3 +1,19 @@
+# v0.5.105 (2026-10-22)
+
+## Features
+- **Providers**: add TokenRouter executor; automatic model fetching for CommandCode and Poolside
+- **Provider models**: bulk custom-model save with real insert counts, in-picker model search, resilient model loading that surfaces upstream error status, Antigravity models from the IDE endpoint
+- **Dashboard**: per-page scroll memory across navigation
+
+## Fixes
+- **OpenCode**: keep free-tier traffic on `/inference/v1` with the v2 client fingerprint (UA, session headers, required tool defs) — fixes intermittent `403 FreeTierError` on `/zen/v1`
+- **OpenCode Zen**: `-free` models on the keyed lane use the attested `Bearer public` identity and `x-opencode-client: cli`; keep `model` when a transformed body omits it
+- **OpenCode**: force-flip egress after a 429 retry when both modes are limited; only forward real IPs as `x-real-ip`; time out the public-IP probe
+- **Fallback**: cooldowns for FreeTierError / deprecated (410) bodies; 404/410 no longer take the no-fallback 4xx path
+- **Responses**: non-streaming requests whose upstream was forced to SSE go through the Responses converter instead of the chat assembler (keeps text and usage)
+- **Proxy pools**: honor comma-separated pool ids with round-robin selection; keep the selected pool id on legacy/none paths
+- **Dev**: allow tunnel and `127.0.0.1` origins for the Next dev HMR websocket (`allowedDevOrigins`) so dashboard hydration no longer hangs
+
 # v0.5.104 (2026-10-15)
 
 ## Features

@@ -165,20 +165,23 @@ export async function pingModelByKind(model, kind, baseUrl = `http://127.0.0.1:$
     return { ok: true, latencyMs, error: null, status: res.status };
   }
 
+  // Scoped probe override (see max_tokens/timeout below).
+  const isMuseSparkProbe = /muse-spark/i.test(String(model));
+
   const res = await fetch(`${baseUrl}/api/v1/chat/completions`, {
     method: "POST",
     headers,
     body: JSON.stringify({
       model,
-      // 1024 tokens: reasoning models (ClinePass/kimi-k3, deepseek-v4-pro, etc.) spend
-      // their budget on chain-of-thought before emitting an answer. A tiny probe like
-      // max_tokens:16 starves the answer and yields a false "no choices" failure.
-      // See issue #3010.
-      max_tokens: 1024,
+      // Muse Spark (opencode responses models) burns ~1500-2500 reasoning
+      // tokens even on "hi" (effort high + injected system prompts), so the
+      // default 1024 cap starves the answer AND the default 15s probe timeout
+      // below fires first (measured 17-20s). Scoped override, #3010 stays.
+      max_tokens: isMuseSparkProbe ? 4096 : 1024,
       stream: false,
       messages: [{ role: "user", content: "hi" }],
     }),
-    signal: AbortSignal.timeout(15000),
+    signal: AbortSignal.timeout(isMuseSparkProbe ? 60000 : 15000),
   });
   const latencyMs = Date.now() - start;
 

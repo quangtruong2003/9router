@@ -35,11 +35,35 @@ export async function GET() {
   }
 }
 
-// POST /api/models/custom - Add custom model
+// POST /api/models/custom - Add a custom model, or many at once with
+// { providerAlias, models: [{ id, type?, name?, caps?, transport? }] }.
+// Bulk reuses the same per-entry validation; addCustomModel upserts atomically
+// and reports true only for real inserts, so the count is exact.
+const MAX_BULK_MODELS = 500;
+
 export async function POST(request) {
   try {
-    const { providerAlias, id, type, name, caps, transport } = await request.json();
-    if (!providerAlias || !id) {
+    const { providerAlias, id, type, name, caps, transport, models } = await request.json();
+    if (!providerAlias) {
+      return NextResponse.json({ error: "providerAlias and id required" }, { status: 400 });
+    }
+    if (Array.isArray(models)) {
+      if (models.length > MAX_BULK_MODELS) {
+        return NextResponse.json({ error: `Too many models (max ${MAX_BULK_MODELS})` }, { status: 400 });
+      }
+      let added = 0;
+      for (const entry of models) {
+        const modelId = entry?.id;
+        if (!modelId) continue;
+        const entryType = entry.type || "llm";
+        const cleanCaps = sanitizeCaps(entry.caps);
+        const cleanTransport = sanitizeTransport(entry.transport, entryType);
+        const wasAdded = await addCustomModel({ providerAlias, id: modelId, type: entryType, name: entry.name, ...(cleanCaps ? { caps: cleanCaps } : {}), ...(cleanTransport ? { transport: cleanTransport } : {}) });
+        if (wasAdded) added += 1;
+      }
+      return NextResponse.json({ success: true, added, total: models.length });
+    }
+    if (!id) {
       return NextResponse.json({ error: "providerAlias and id required" }, { status: 400 });
     }
     const cleanCaps = sanitizeCaps(caps);
