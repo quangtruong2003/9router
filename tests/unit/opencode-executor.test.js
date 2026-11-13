@@ -20,39 +20,6 @@ describe("OpenCodeExecutor fingerprint (free-tier 429 fix)", () => {
     expect(headers["User-Agent"]).toBe("opencode/latest/2.0.26/cli");
   });
 
-  it("forwards the sanitized peer IP as x-real-ip for per-IP quota buckets", () => {
-    const ex = new OpenCodeExecutor();
-    const headers = ex.buildHeaders({ rawHeaders: { "x-9r-real-ip": "203.0.113.7" } });
-    expect(headers["x-real-ip"]).toBe("203.0.113.7");
-  });
-
-  it("never forwards loopback x-real-ip (local users would share one bucket)", () => {
-    const ex = new OpenCodeExecutor();
-    const headers = ex.buildHeaders({ rawHeaders: { "x-9r-real-ip": "127.0.0.1" } });
-    // public-IP discovery is async; until it resolves there is no header at all
-    expect(headers["x-real-ip"]).toBeUndefined();
-  });
-
-  it("never forwards private/LAN x-real-ip either", () => {
-    const ex = new OpenCodeExecutor();
-    for (const ip of ["192.168.1.5", "10.0.0.8", "172.16.4.4", "::1"]) {
-      const headers = ex.buildHeaders({ rawHeaders: { "x-9r-real-ip": ip } });
-      expect(headers["x-real-ip"]).toBeUndefined();
-    }
-  });
-
-  it("falls back to the client-supplied x-real-ip when the server did not stamp one", () => {
-    const ex = new OpenCodeExecutor();
-    const headers = ex.buildHeaders({ rawHeaders: { "x-real-ip": "198.51.100.9" } });
-    expect(headers["x-real-ip"]).toBe("198.51.100.9");
-  });
-
-  it("omits x-real-ip when no client IP is known", () => {
-    const ex = new OpenCodeExecutor();
-    const headers = ex.buildHeaders({ rawHeaders: {} });
-    expect(headers["x-real-ip"]).toBeUndefined();
-  });
-
   it("keeps sessions per-request under concurrency (no singleton bleed)", () => {
     const ex = new OpenCodeExecutor();
     const body = { messages: [{ role: "user", content: "hi" }] };

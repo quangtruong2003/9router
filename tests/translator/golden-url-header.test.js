@@ -24,17 +24,36 @@ const SPECIALIZED = new Set([
 ]);
 
 // Per-process / per-request values: kimi's random device name, minimax's session UUID.
-const VOLATILE_HEADERS = new Set(["x-msh-device-name", "x-mavis-session-id"]);
+const VOLATILE_HEADERS = new Set([
+  "x-msh-device-name", "x-mavis-session-id", "x-request-id",
+  "x-conversation-id", "x-conversation-message-id", "x-conversation-request-id",
+]);
+
+// Environment-specific header values: version, OS/node, device model, timezone.
+// Locking these in the snapshot makes the test pass only on the machine that
+// generated it, so they are replaced with fixed placeholders.
+const ENV_HEADERS = {
+  "x-client-version": "<VERSION>",
+  "x-core-version": "<VERSION>",
+  "x-msh-version": "<VERSION>",
+  "x-platform": "<PLATFORM>",
+  "x-platform-version": "<PLATFORM_VERSION>",
+  "x-msh-device-model": "<DEVICE_MODEL>",
+  "x-mavis-timezone-offset": "<TZ_OFFSET>",
+};
 
 // Sanitize header: khử token + field thời gian động (kimi X-Msh-Device-Id) để snapshot ổn định.
 function sanitize(headers) {
   const out = {};
   for (const [k, v] of Object.entries(headers)) {
-    if (VOLATILE_HEADERS.has(k.toLowerCase())) { out[k] = "<VOLATILE>"; continue; }
+    const lk = k.toLowerCase();
+    if (VOLATILE_HEADERS.has(lk)) { out[k] = "<VOLATILE>"; continue; }
+    if (ENV_HEADERS[lk]) { out[k] = ENV_HEADERS[lk]; continue; }
     out[k] = typeof v === "string"
       ? v.replace(/Bearer .+/, "Bearer <TOK>")
           .replace(/sk-test-APIKEY|tok-test-ACCESS/g, "<CRED>")
           .replace(/kimi-\d{10,}/g, "kimi-<TS>")
+          .replace(/9Router\/[\d.]+/g, "9Router/<VERSION>")
       : v;
   }
   return out;

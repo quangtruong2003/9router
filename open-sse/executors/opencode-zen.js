@@ -3,6 +3,9 @@ import { DefaultExecutor } from "./default.js";
 import { resolveSessionId } from "../utils/sessionManager.js";
 import { isMuseSparkModel, isOpencodeFreeTierModel } from "../providers/models/helpers.js";
 import { applyFingerprintTools } from "../utils/opencodeFingerprint.js";
+import { opencodeTlsFetch } from "../services/opencodeTlsClient.js";
+import { flipOcEgress, resolveOcEgressProxy } from "../utils/ocEgress.js";
+import { HTTP_STATUS } from "../config/runtimeConfig.js";
 import {
   normalizeResponsesInput,
   clampResponsesCallId,
@@ -271,7 +274,43 @@ export class OpenCodeZenExecutor extends DefaultExecutor {
 
   async execute(args) {
     const credentials = this.prepareRequestCredentials(args);
-    return super.execute({ ...args, credentials });
+    if (!isOpencodeFreeTierModel(args.model)) {
+      return super.execute({ ...args, credentials });
+    }
+    // Free models on the keyed lane hit the same TLS gate as the anonymous
+    // lane; the TLS client also carries the proxy itself (see opencode.js).
+    const build = () => {
+      const proxy = resolveOcEgressProxy(args.proxyOptions);
+      return {
+        ...args,
+        credentials,
+        proxyOptions: null,
+        directFetch: (url, options) => opencodeTlsFetch(url, {
+          method: options.method,
+          headers: options.headers,
+          body: options.body,
+        }, { signal: options.signal, proxy }),
+      };
+    };
+    const result = await super.execute(build());
+    if (result.response.status === HTTP_STATUS.RATE_LIMITED) {
+      if (flipOcEgress()) {
+        const retry = await super.execute(build());
+        if (retry.response.status !== HTTP_STATUS.RATE_LIMITED) {
+          return retry;
+        }
+        flipOcEgress(true);
+      }
+    }
+    return result;
+  }
+
+  // Free tier lives on /inference/v1 (same lane as the oc executor); /zen/v1
+  // answers free models with 429 FreeUsageLimitError.
+  buildUrl(model, stream, urlIndex = 0, credentials = null) {
+    const url = super.buildUrl(model, stream, urlIndex, credentials);
+    if (!isOpencodeFreeTierModel(model)) return url;
+    return url.replace("/zen/v1/", "/inference/v1/");
   }
 
   buildHeaders(credentials, stream = true, url, model) {

@@ -80,3 +80,13 @@ export function flipOcEgress(force = false) {
   applyOcEgress();
   return true;
 }
+
+// Proxy URL for the next OpenCode free-lane request, or null for direct.
+// The TLS client applies it itself (wreq-js supports http/https/socks5), because
+// proxyAwareFetch's proxy would bypass the TLS fingerprint the gate requires.
+export function resolveOcEgressProxy(proxyOptions) {
+  if (readOcEgress().mode === "direct") return null;
+  const enabled = proxyOptions?.enabled === true || proxyOptions?.connectionProxyEnabled === true;
+  if (!enabled) return null;
+  return proxyOptions?.url || proxyOptions?.connectionProxyUrl || null;
+}
