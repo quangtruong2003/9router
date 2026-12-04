@@ -24,6 +24,13 @@ function sanitizeTransport(transport, type) {
   return transport.trim();
 }
 
+function sanitizeUpstreamModelId(upstreamModelId) {
+  if (typeof upstreamModelId !== "string") return null;
+  const trimmed = upstreamModelId.trim();
+  if (!trimmed || trimmed.length > 256 || /[\r\n\0]/.test(trimmed)) return null;
+  return trimmed;
+}
+
 // GET /api/models/custom - List all custom models
 export async function GET() {
   try {
@@ -36,14 +43,14 @@ export async function GET() {
 }
 
 // POST /api/models/custom - Add a custom model, or many at once with
-// { providerAlias, models: [{ id, type?, name?, caps?, transport? }] }.
+// { providerAlias, models: [{ id, type?, name?, caps?, transport?, upstreamModelId? }] }.
 // Bulk reuses the same per-entry validation; addCustomModel upserts atomically
 // and reports true only for real inserts, so the count is exact.
 const MAX_BULK_MODELS = 500;
 
 export async function POST(request) {
   try {
-    const { providerAlias, id, type, name, caps, transport, models } = await request.json();
+    const { providerAlias, id, type, name, caps, transport, upstreamModelId, models } = await request.json();
     if (!providerAlias) {
       return NextResponse.json({ error: "providerAlias and id required" }, { status: 400 });
     }
@@ -58,7 +65,16 @@ export async function POST(request) {
         const entryType = entry.type || "llm";
         const cleanCaps = sanitizeCaps(entry.caps);
         const cleanTransport = sanitizeTransport(entry.transport, entryType);
-        const wasAdded = await addCustomModel({ providerAlias, id: modelId, type: entryType, name: entry.name, ...(cleanCaps ? { caps: cleanCaps } : {}), ...(cleanTransport ? { transport: cleanTransport } : {}) });
+        const cleanUpstreamModelId = sanitizeUpstreamModelId(entry.upstreamModelId);
+        const wasAdded = await addCustomModel({
+          providerAlias,
+          id: modelId,
+          type: entryType,
+          name: entry.name,
+          ...(cleanCaps ? { caps: cleanCaps } : {}),
+          ...(cleanTransport ? { transport: cleanTransport } : {}),
+          ...(cleanUpstreamModelId ? { upstreamModelId: cleanUpstreamModelId } : {}),
+        });
         if (wasAdded) added += 1;
       }
       return NextResponse.json({ success: true, added, total: models.length });
@@ -68,7 +84,16 @@ export async function POST(request) {
     }
     const cleanCaps = sanitizeCaps(caps);
     const cleanTransport = sanitizeTransport(transport, type || "llm");
-    const added = await addCustomModel({ providerAlias, id, type: type || "llm", name, ...(cleanCaps ? { caps: cleanCaps } : {}), ...(cleanTransport ? { transport: cleanTransport } : {}) });
+    const cleanUpstreamModelId = sanitizeUpstreamModelId(upstreamModelId);
+    const added = await addCustomModel({
+      providerAlias,
+      id,
+      type: type || "llm",
+      name,
+      ...(cleanCaps ? { caps: cleanCaps } : {}),
+      ...(cleanTransport ? { transport: cleanTransport } : {}),
+      ...(cleanUpstreamModelId ? { upstreamModelId: cleanUpstreamModelId } : {}),
+    });
     return NextResponse.json({ success: true, added });
   } catch (error) {
     console.log("Error adding custom model:", error);
