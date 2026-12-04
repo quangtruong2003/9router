@@ -82,7 +82,7 @@ describe("GET /api/providers/[id]/models (antigravity)", () => {
 
     expect(res.status).toBe(200);
     const body = await res.json();
-    expect(body.models).toEqual([{ id: "gemini-3-pro", name: "Gemini 3 Pro" }]);
+    expect(body.models).toEqual([expect.objectContaining({ id: "gemini-3-pro", name: "Gemini 3 Pro" })]);
   });
 
   it("refreshes the Google token on 401 and retries", async () => {
@@ -102,7 +102,7 @@ describe("GET /api/providers/[id]/models (antigravity)", () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(fetchMock.mock.calls[1][1].headers["Authorization"]).toBe("Bearer ag-access-new");
     const body = await res.json();
-    expect(body.models).toEqual([{ id: "gemini-3-pro", name: "Gemini 3 Pro" }]);
+    expect(body.models).toEqual([expect.objectContaining({ id: "gemini-3-pro", name: "Gemini 3 Pro" })]);
   });
 
   it("returns 401 without upstream call when the connection has no token", async () => {

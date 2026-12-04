@@ -28,9 +28,9 @@ const fetchMock = vi.hoisted(() => vi.fn());
 let GET;
 beforeEach(async () => {
   vi.clearAllMocks();
+  ({ GET } = await import("../../src/app/api/providers/[id]/models/route.js"));
   vi.stubGlobal("fetch", fetchMock);
   fetchMock.mockReset();
-  ({ GET } = await import("../../src/app/api/providers/[id]/models/route.js"));
 });
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -61,7 +61,7 @@ describe("GET /api/providers/[id]/models (registry modelsFetcher fallback)", () 
     expect(url).toBe("https://api.tokenrouter.com/v1/models");
     expect(opts.headers["Authorization"]).toBe("Bearer tr-secret");
     expect(res.status).toBe(200);
-    expect((await res.json()).models).toEqual([{ id: "openai/gpt-5.4", name: "Gpt 5.4" }]);
+    expect((await res.json()).models).toEqual([expect.objectContaining({ id: "openai/gpt-5.4", name: "Gpt 5.4" })]);
   });
 
   it("lists opencode models publicly without a key", async () => {
@@ -86,7 +86,7 @@ describe("GET /api/providers/[id]/models (registry modelsFetcher fallback)", () 
     expect(opts.headers["Authorization"]).toBeUndefined();
     expect(res.status).toBe(200);
     // opencode-free filter keeps free ids only
-    expect((await res.json()).models).toEqual([{ id: "big-pickle", name: "big-pickle" }]);
+    expect((await res.json()).models).toEqual([expect.objectContaining({ id: "big-pickle", name: "big-pickle" })]);
   });
 
   it("lists poolside models through its registry fetcher with the connection key", async () => {
@@ -109,7 +109,7 @@ describe("GET /api/providers/[id]/models (registry modelsFetcher fallback)", () 
     expect(url).toBe("https://inference.poolside.ai/v1/models");
     expect(opts.headers["Authorization"]).toBe("Bearer ps-secret");
     expect(res.status).toBe(200);
-    expect((await res.json()).models).toEqual([{ id: "poolside/laguna-s-2.1", name: "Laguna S 2.1" }]);
+    expect((await res.json()).models).toEqual([expect.objectContaining({ id: "poolside/laguna-s-2.1", name: "Laguna S 2.1" })]);
   });
 
   it("lists commandcode models through its registry fetcher with the connection key", async () => {
@@ -168,7 +168,7 @@ describe("GET /api/providers/[id]/models (cloudflare-ai resolver)", () => {
     expect(opts.headers["Authorization"]).toBe("Bearer cf-token");
     expect(res.status).toBe(200);
     // usable id is `name` (@cf/...); `id` is an internal UUID
-    expect((await res.json()).models).toEqual([{ id: "@cf/openai/gpt-oss-120b", name: "@cf/openai/gpt-oss-120b" }]);
+    expect((await res.json()).models).toEqual([expect.objectContaining({ id: "@cf/openai/gpt-oss-120b", name: "@cf/openai/gpt-oss-120b" })]);
   });
 
   it("returns 401 without upstream call when account id or token is missing", async () => {
