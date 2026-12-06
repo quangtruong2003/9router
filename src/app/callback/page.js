@@ -1,20 +1,26 @@
 "use client";
 
-import { Suspense, useEffect, useState } from "react";
+import { Suspense, useEffect, useState, useSyncExternalStore } from "react";
 import { useSearchParams } from "next/navigation";
+
+const noopSubscribe = () => () => {};
+const getHrefSnapshot = () => (typeof window !== "undefined" ? window.location.href : "");
+const getServerHrefSnapshot = () => "";
 
 /**
  * OAuth Callback Page Content
  */
 function CallbackContent() {
   const searchParams = useSearchParams();
-  const [status, setStatus] = useState("processing");
+  const code = searchParams.get("code");
+  const token = searchParams.get("token");
+  const error = searchParams.get("error");
+  const hasCallbackParams = Boolean(code || token || error);
+  const [closeFallback, setCloseFallback] = useState(false);
+  const currentHref = useSyncExternalStore(noopSubscribe, getHrefSnapshot, getServerHrefSnapshot);
 
   useEffect(() => {
-    const code = searchParams.get("code");
-    const token = searchParams.get("token");
     const state = searchParams.get("state");
-    const error = searchParams.get("error");
     const errorDescription = searchParams.get("error_description");
 
     const callbackData = {
@@ -25,8 +31,6 @@ function CallbackContent() {
       errorDescription,
       fullUrl: window.location.href,
     };
-
-    let relayed = false;
 
     // Trusted origins that may receive this callback. The OAuth code/state
     // must only be relayed to the dashboard window we expect to be the opener
@@ -47,7 +51,6 @@ function CallbackContent() {
       for (const origin of expectedOrigins) {
         try {
           window.opener.postMessage({ type: "oauth_callback", data: callbackData }, origin);
-          relayed = true;
         } catch (e) {
           console.log("postMessage failed:", e);
         }
@@ -59,7 +62,6 @@ function CallbackContent() {
       const channel = new BroadcastChannel("oauth_callback");
       channel.postMessage(callbackData);
       channel.close();
-      relayed = true;
     } catch (e) {
       console.log("BroadcastChannel failed:", e);
     }
@@ -67,26 +69,30 @@ function CallbackContent() {
     // Method 3: localStorage event (fallback)
     try {
       localStorage.setItem("oauth_callback", JSON.stringify({ ...callbackData, timestamp: Date.now() }));
-      relayed = true;
     } catch (e) {
       console.log("localStorage failed:", e);
     }
 
-    if (!(code || token || error)) {
-      setTimeout(() => setStatus("manual"), 0);
-      return;
+    if (!hasCallbackParams) {
+      return undefined;
     }
 
-    setStatus("success");
-    setTimeout(() => {
+    let doneTimer = null;
+    const closeTimer = setTimeout(() => {
       window.close();
-      setTimeout(() => setStatus("done"), 500);
+      doneTimer = setTimeout(() => setCloseFallback(true), 500);
     }, 1500);
-  }, [searchParams]);
+    return () => {
+      clearTimeout(closeTimer);
+      if (doneTimer) clearTimeout(doneTimer);
+    };
+  }, [searchParams, code, token, error, hasCallbackParams]);
+
+  const status = !hasCallbackParams ? "manual" : closeFallback ? "done" : "success";
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-bg">
-      <div className="text-center p-8 max-w-md">
+    <div className="min-h-dvh flex items-center justify-center bg-bg">
+      <div className="text-center p-8 w-full max-w-md min-h-[196px]">
         {status === "processing" && (
           <>
             <div className="size-16 mx-auto mb-4 rounded-full bg-primary/10 flex items-center justify-center">
@@ -119,7 +125,7 @@ function CallbackContent() {
               Please copy the URL from the address bar and paste it in the application.
             </p>
             <div className="bg-surface border border-border rounded-lg p-3 text-left">
-              <code className="text-xs break-all">{typeof window !== "undefined" ? window.location.href : ""}</code>
+              <code className="text-xs break-all">{currentHref}</code>
             </div>
           </>
         )}
@@ -135,8 +141,8 @@ function CallbackContent() {
 export default function CallbackPage() {
   return (
     <Suspense fallback={
-      <div className="min-h-screen flex items-center justify-center bg-bg">
-        <div className="text-center p-8">
+      <div className="min-h-dvh flex items-center justify-center bg-bg">
+        <div className="text-center p-8 w-full max-w-md min-h-[196px]">
           <div className="size-16 mx-auto mb-4 rounded-full bg-primary/10 flex items-center justify-center">
             <span className="material-symbols-outlined text-3xl text-primary animate-spin">progress_activity</span>
           </div>

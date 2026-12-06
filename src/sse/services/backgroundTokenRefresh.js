@@ -109,15 +109,13 @@ export async function runBackgroundTokenRefreshTick(deps = {}) {
         await refresh(conn);
         log.info("BG_TOKEN_REFRESH", "Connection refresh finished", {
           id: conn.id,
-          email: conn.email || conn.name || conn.id,
           provider: conn.provider,
         });
       } catch (err) {
         log.warn("BG_TOKEN_REFRESH", "Connection refresh failed (swallowed)", {
           id: conn?.id,
-          email: conn?.email || conn?.name || conn?.id,
           provider: conn?.provider,
-          error: err?.message ?? String(err),
+          error: err?.name || "Error",
         });
       }
 
@@ -131,7 +129,7 @@ export async function runBackgroundTokenRefreshTick(deps = {}) {
     }
   } catch (err) {
     log.warn("BG_TOKEN_REFRESH", "Tick failed (swallowed)", {
-      error: err?.message ?? String(err),
+      error: err?.name || "Error",
     });
   } finally {
     tickRunning = false;
@@ -154,7 +152,7 @@ export function startBackgroundTokenRefresh({ intervalMs } = {}) {
   const safeTick = () => {
     runBackgroundTokenRefreshTick().catch((err) => {
       log.warn("BG_TOKEN_REFRESH", "Unhandled tick rejection (swallowed)", {
-        error: err?.message ?? String(err),
+        error: err?.name || "Error",
       });
     });
   };

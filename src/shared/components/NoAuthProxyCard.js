@@ -5,6 +5,7 @@ import PropTypes from "prop-types";
 import Card from "./Card";
 import Select from "./Select";
 import Badge from "./Badge";
+import useSettingsStore from "@/store/settingsStore";
 
 const NONE_PROXY_POOL_VALUE = "__none__";
 const STRATEGIES = [
@@ -24,7 +25,7 @@ export default function NoAuthProxyCard({ providerId }) {
     let cancelled = false;
     Promise.all([
       fetch("/api/proxy-pools?isActive=true", { cache: "no-store" }).then((r) => r.ok ? r.json() : { proxyPools: [] }),
-      fetch("/api/settings", { cache: "no-store" }).then((r) => r.ok ? r.json() : {}),
+      useSettingsStore.getState().fetchSettings().then((d) => d || {}),
     ]).then(([poolData, settingsData]) => {
       if (cancelled) return;
       setProxyPools(poolData.proxyPools || []);
@@ -38,8 +39,7 @@ export default function NoAuthProxyCard({ providerId }) {
   const save = useCallback(async (poolId, strategy) => {
     setSaving(true);
     try {
-      const res = await fetch("/api/settings", { cache: "no-store" });
-      const data = res.ok ? await res.json() : {};
+      const data = (await useSettingsStore.getState().fetchSettings({ force: true })) || {};
       const current = data.providerStrategies || {};
       const override = { ...(current[providerId] || {}) };
       if (poolId === NONE_PROXY_POOL_VALUE) delete override.proxyPoolId;
@@ -49,11 +49,7 @@ export default function NoAuthProxyCard({ providerId }) {
       const updated = { ...current };
       if (Object.keys(override).length === 0) delete updated[providerId];
       else updated[providerId] = override;
-      await fetch("/api/settings", {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ providerStrategies: updated }),
-      });
+      await useSettingsStore.getState().patchSettings({ providerStrategies: updated });
       setSavedFlash(true);
       setTimeout(() => setSavedFlash(false), 1500);
     } catch (e) {
@@ -107,7 +103,7 @@ export default function NoAuthProxyCard({ providerId }) {
           value={rotateStrategy}
           onChange={(e) => handleStrategyChange(e.target.value)}
           disabled={saving}
-          className="py-2 px-3 text-sm text-text-main bg-white dark:bg-white/5 border border-black/10 dark:border-white/10 rounded-md focus:ring-1 focus:ring-primary/30 focus:border-primary/50 focus:outline-none transition-all disabled:opacity-50"
+          className="min-h-[44px] sm:min-h-0 py-2 px-3 text-sm text-text-main bg-white dark:bg-white/5 border border-black/10 dark:border-white/10 rounded-md focus:ring-1 focus:ring-primary/30 focus:border-primary/50 focus:outline-none transition-[border-color,box-shadow] duration-[140ms] disabled:opacity-50"
         >
           {STRATEGIES.map((s) => (
             <option key={s.value} value={s.value} disabled={s.value !== "none" && !canRotate}>

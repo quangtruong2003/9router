@@ -141,14 +141,14 @@ function _refreshProjectId(provider, connectionId, accessToken) {
         updateProviderCredentials(connectionId, { projectId }).catch((err) => {
           log.debug("TOKEN_REFRESH", "Failed to persist refreshed projectId", {
             connectionId,
-            error: err?.message ?? err,
+            error: err?.name || "Error",
           });
         });
       })
       .catch((err) => {
         log.debug("TOKEN_REFRESH", "Failed to fetch projectId after token refresh", {
           connectionId,
-          error: err?.message ?? err,
+          error: err?.name || "Error",
         });
       });
   }
@@ -208,7 +208,7 @@ export async function updateProviderCredentials(connectionId, newCredentials) {
   } catch (error) {
     log.error("TOKEN_REFRESH", "Error updating credentials in localDb", {
       connectionId,
-      error: error.message,
+      error: error?.name || "Error",
     });
     return false;
   }

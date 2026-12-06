@@ -43,3 +43,18 @@ export const useNotificationStore = create((set, get) => ({
   warning: (message, title) => get().addNotification({ type: "warning", message, title }),
   info: (message, title) => get().addNotification({ type: "info", message, title }),
 }));
+
+// Non-subscribing notification dispatcher — calling notify.* never re-renders caller components
+export const notify = {
+  addNotification: (n) => useNotificationStore.getState().addNotification(n),
+  removeNotification: (id) => useNotificationStore.getState().removeNotification(id),
+  clearAll: () => useNotificationStore.getState().clearAll(),
+  success: (message, title) => useNotificationStore.getState().success(message, title),
+  error: (message, title) => useNotificationStore.getState().error(message, title),
+  warning: (message, title) => useNotificationStore.getState().warning(message, title),
+  info: (message, title) => useNotificationStore.getState().info(message, title),
+};
+
+export function useNotify() {
+  return notify;
+}

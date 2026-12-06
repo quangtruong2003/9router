@@ -1,6 +1,37 @@
 "use client";
 
 import { cn } from "@/shared/utils/cn";
+import {
+  Skeleton,
+  CardSkeleton,
+  EndpointSkeleton,
+  ProvidersGridSkeleton,
+  CombosSkeleton,
+  UsageDashboardSkeleton,
+  UsagePageSkeleton,
+  QuotaSkeleton,
+  CliToolsSkeleton,
+  SettingsSkeleton,
+  ChatSkeleton,
+  WorkspaceSkeleton,
+  DashboardRouteSkeleton,
+} from "./RouteSkeletons";
+
+export {
+  Skeleton,
+  CardSkeleton,
+  EndpointSkeleton,
+  ProvidersGridSkeleton,
+  CombosSkeleton,
+  UsageDashboardSkeleton,
+  UsagePageSkeleton,
+  QuotaSkeleton,
+  CliToolsSkeleton,
+  SettingsSkeleton,
+  ChatSkeleton,
+  WorkspaceSkeleton,
+  DashboardRouteSkeleton,
+};
 
 // Spinner loading
 export function Spinner({ size = "md", className }) {
@@ -30,33 +61,6 @@ export function PageLoading({ message = "Loading..." }) {
     <div className="fixed inset-0 z-50 flex flex-col items-center justify-center bg-bg">
       <Spinner size="xl" />
       <p className="mt-4 text-text-muted">{message}</p>
-    </div>
-  );
-}
-
-// Skeleton loading
-export function Skeleton({ className, ...props }) {
-  return (
-    <div
-      className={cn(
-        "animate-pulse rounded-[10px] bg-surface-2",
-        className
-      )}
-      {...props}
-    />
-  );
-}
-
-// Card skeleton
-export function CardSkeleton() {
-  return (
-    <div className="p-6 rounded-[14px] border border-border-subtle bg-surface shadow-[var(--shadow-soft)]">
-      <div className="flex items-center justify-between mb-4">
-        <Skeleton className="h-4 w-24" />
-        <Skeleton className="size-10 rounded-[10px]" />
-      </div>
-      <Skeleton className="h-8 w-16 mb-2" />
-      <Skeleton className="h-3 w-20" />
     </div>
   );
 }

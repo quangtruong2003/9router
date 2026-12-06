@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useEffect } from "react";
-import { Card, Button, ManualConfigModal, ComboFormModal, McpMarketplaceModal, ModelSelectModal } from "@/shared/components";
+import { Card, Button, Modal, ManualConfigModal, ComboFormModal, McpMarketplaceModal, ModelSelectModal } from "@/shared/components";
 import Image from "next/image";
 import BaseUrlSelect from "./BaseUrlSelect";
 import { rememberEndpoint } from "./cliEndpointPresets";
@@ -33,17 +33,24 @@ export default function CoworkToolCard({
   initialStatus,
 }) {
   const [status, setStatus] = useState(initialStatus || null);
+  const [prevInitialStatus, setPrevInitialStatus] = useState(initialStatus);
+  const [prevSyncedStatus, setPrevSyncedStatus] = useState(initialStatus || null);
   const [checking, setChecking] = useState(false);
   const [applying, setApplying] = useState(false);
   const [restoring, setRestoring] = useState(false);
   const [message, setMessage] = useState(null);
-  const [selectedApiKey, setSelectedApiKey] = useState("");
-  const [selectedModels, setSelectedModels] = useState([]);
+  const [selectedApiKey, setSelectedApiKey] = useState(null);
+  const [selectedModels, setSelectedModels] = useState(() => initialStatus?.cowork?.models || []);
   const [showManualConfigModal, setShowManualConfigModal] = useState(false);
-  const [customBaseUrl, setCustomBaseUrl] = useState("");
-  const [plugins, setPlugins] = useState([]);
-  const [localPlugins, setLocalPlugins] = useState([]);
-  const [customPlugins, setCustomPlugins] = useState([]);
+  const [customBaseUrl, setCustomBaseUrl] = useState(() => initialStatus?.cowork?.baseUrl ? stripV1(initialStatus.cowork.baseUrl) : "");
+  const [plugins, setPlugins] = useState(() => {
+    if (Array.isArray(initialStatus?.cowork?.plugins) && initialStatus.cowork.plugins.length > 0) {
+      return initialStatus.cowork.plugins;
+    }
+    return Array.isArray(initialStatus?.defaultPlugins) ? initialStatus.defaultPlugins : [];
+  });
+  const [localPlugins, setLocalPlugins] = useState(() => Array.isArray(initialStatus?.cowork?.localPlugins) ? initialStatus.cowork.localPlugins : []);
+  const [customPlugins, setCustomPlugins] = useState(() => Array.isArray(initialStatus?.cowork?.customPlugins) ? initialStatus.cowork.customPlugins : []);
   const [modelAliases, setModelAliases] = useState({});
   const [comboModalOpen, setComboModalOpen] = useState(false);
   const [modelSelectOpen, setModelSelectOpen] = useState(false);
@@ -51,50 +58,56 @@ export default function CoworkToolCard({
   const [addMcpOpen, setAddMcpOpen] = useState(false);
   const [addMcpForm, setAddMcpForm] = useState({ name: "", url: "" });
 
-  useEffect(() => {
-    if (apiKeys?.length > 0 && !selectedApiKey) {
-      setSelectedApiKey(apiKeys[0].key);
-    }
-  }, [apiKeys, selectedApiKey]);
+  if (initialStatus && initialStatus !== prevInitialStatus) {
+    setPrevInitialStatus(initialStatus);
+    setStatus(initialStatus);
+  }
 
-  useEffect(() => {
-    if (initialStatus) setStatus(initialStatus);
-  }, [initialStatus]);
-
-  useEffect(() => {
-    if (isExpanded && !status) checkStatus();
-  }, [isExpanded]);
-
-  useEffect(() => {
-    if (!isExpanded) return;
-    fetch("/api/models/alias")
-      .then((r) => r.ok ? r.json() : null)
-      .then((data) => {
-        if (data) setModelAliases(data.aliases || {});
-      })
-      .catch(() => {});
-  }, [isExpanded]);
-
-  useEffect(() => {
-    if (status?.cowork?.models?.length) {
+  if (status && status !== prevSyncedStatus) {
+    setPrevSyncedStatus(status);
+    if (status.cowork?.models?.length) {
       setSelectedModels(status.cowork.models);
     }
-    if (status?.cowork?.baseUrl && !customBaseUrl) {
+    if (status.cowork?.baseUrl && !customBaseUrl) {
       setCustomBaseUrl(stripV1(status.cowork.baseUrl));
     }
     // Initialize plugins: from current config, fallback to defaultPlugins
-    if (Array.isArray(status?.cowork?.plugins) && status.cowork.plugins.length > 0) {
+    if (Array.isArray(status.cowork?.plugins) && status.cowork.plugins.length > 0) {
       setPlugins(status.cowork.plugins);
-    } else if (plugins.length === 0 && Array.isArray(status?.defaultPlugins)) {
+    } else if (plugins.length === 0 && Array.isArray(status.defaultPlugins)) {
       setPlugins(status.defaultPlugins);
     }
-    if (Array.isArray(status?.cowork?.localPlugins)) {
+    if (Array.isArray(status.cowork?.localPlugins)) {
       setLocalPlugins(status.cowork.localPlugins);
     }
-    if (Array.isArray(status?.cowork?.customPlugins) && status.cowork.customPlugins.length > 0) {
+    if (Array.isArray(status.cowork?.customPlugins) && status.cowork.customPlugins.length > 0) {
       setCustomPlugins(status.cowork.customPlugins);
     }
-  }, [status]);
+  }
+
+  const effectiveSelectedApiKey = selectedApiKey ?? apiKeys?.[0]?.key ?? "";
+
+  useEffect(() => {
+    if (!isExpanded || status) return;
+    let cancelled = false;
+    fetch(ENDPOINT)
+      .then((res) => res.json())
+      .then((data) => { if (!cancelled) setStatus(data); })
+      .catch((error) => { if (!cancelled) setStatus({ installed: false, error: error.message }); });
+    return () => { cancelled = true; };
+  }, [isExpanded, status]);
+
+  useEffect(() => {
+    if (!isExpanded) return;
+    let cancelled = false;
+    fetch("/api/models/alias")
+      .then((r) => r.ok ? r.json() : null)
+      .then((data) => {
+        if (!cancelled && data) setModelAliases(data.aliases || {});
+      })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [isExpanded]);
 
   const checkStatus = async () => {
     setChecking(true);
@@ -133,8 +146,7 @@ export default function CoworkToolCard({
 
     setApplying(true);
     try {
-      const keyToUse = selectedApiKey?.trim()
-        || (apiKeys?.length > 0 ? apiKeys[0].key : null)
+      const keyToUse = effectiveSelectedApiKey?.trim()
         || (!cloudEnabled ? "sk_9router" : null);
 
       const res = await fetch(ENDPOINT, {
@@ -231,8 +243,8 @@ export default function CoworkToolCard({
   };
 
   const getManualConfigs = () => {
-    const keyToUse = (selectedApiKey && selectedApiKey.trim())
-      ? selectedApiKey
+    const keyToUse = (effectiveSelectedApiKey && effectiveSelectedApiKey.trim())
+      ? effectiveSelectedApiKey
       : (!cloudEnabled ? "sk_9router" : "<API_KEY_FROM_DASHBOARD>");
 
     const modelsToShow = selectedModels.length > 0 ? selectedModels : ["provider/model-id"];
@@ -271,7 +283,7 @@ export default function CoworkToolCard({
 
       {isExpanded && (
         <div className="mt-4 pt-4 border-t border-border flex flex-col gap-4">
-          {checking && (
+          {(checking || !status) && (
             <div className="flex items-center gap-2 text-text-muted">
               <span className="material-symbols-outlined animate-spin">progress_activity</span>
               <span>Checking Claude Cowork...</span>
@@ -328,35 +340,35 @@ export default function CoworkToolCard({
                 <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-[8rem_auto_1fr_auto] sm:items-center sm:gap-2">
                   <span className="text-xs font-semibold text-text-main sm:text-right sm:text-sm">API Key</span>
                   <span className="material-symbols-outlined hidden text-text-muted text-[14px] sm:inline">arrow_forward</span>
-                  <ApiKeySelect value={selectedApiKey} onChange={setSelectedApiKey} apiKeys={apiKeys} cloudEnabled={cloudEnabled} />
+                  <ApiKeySelect value={effectiveSelectedApiKey} onChange={setSelectedApiKey} apiKeys={apiKeys} cloudEnabled={cloudEnabled} />
                 </div>
 
                 <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-[8rem_auto_1fr] sm:items-center sm:gap-2">
-                  <span className="w-32 shrink-0 text-sm font-semibold text-text-main text-right">Models</span>
-                  <span className="material-symbols-outlined text-text-muted text-[14px]">arrow_forward</span>
-                  <div className="flex-1 flex items-center gap-2">
-                    <div className="flex-1 flex flex-wrap gap-1.5 min-h-[28px] px-2 py-1.5 bg-surface rounded border border-border">
+                  <span className="text-xs font-semibold text-text-main sm:text-right sm:text-sm">Models</span>
+                  <span className="material-symbols-outlined hidden text-text-muted text-[14px] sm:inline">arrow_forward</span>
+                  <div className="flex-1 flex items-center gap-2 min-w-0">
+                    <div className="flex-1 min-w-0 flex flex-wrap gap-1.5 min-h-[28px] px-2 py-1.5 bg-surface rounded border border-border">
                       {selectedModels.length === 0 ? (
                         <span className="text-xs text-text-muted">No models selected</span>
                       ) : (
                         selectedModels.map((m) => (
                           <span key={m} className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs bg-black/5 dark:bg-white/5 text-text-muted border border-transparent hover:border-border">
                             {m}
-                            <button onClick={() => handleRemoveModel(m)} className="ml-0.5 hover:text-red-500">
+                            <button type="button" onClick={() => handleRemoveModel(m)} className="ml-0.5 hover:text-red-500" aria-label={`Remove ${m}`}>
                               <span className="material-symbols-outlined text-[12px]">close</span>
                             </button>
                           </span>
                         ))
                       )}
                     </div>
-                    <button onClick={() => setComboModalOpen(true)} disabled={!hasActiveProviders} className={`shrink-0 px-2 py-1.5 rounded border text-xs whitespace-nowrap transition-colors ${hasActiveProviders ? "bg-primary/10 border-primary/40 text-primary hover:bg-primary/20 cursor-pointer" : "opacity-50 cursor-not-allowed border-border"}`}>+ Combo</button>
+                    <button type="button" onClick={() => setComboModalOpen(true)} disabled={!hasActiveProviders} className={`shrink-0 min-h-[44px] sm:min-h-0 px-3 sm:px-2 py-2 sm:py-1.5 rounded border text-xs whitespace-nowrap transition-colors ${hasActiveProviders ? "bg-primary/10 border-primary/40 text-primary hover:bg-primary/20 cursor-pointer" : "opacity-50 cursor-not-allowed border-border"}`}>+ Combo</button>
                   </div>
                 </div>
 
                 <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-[8rem_auto_1fr] sm:items-start sm:gap-2">
-                  <span className="w-32 shrink-0 text-sm font-semibold text-text-main text-right pt-2">MCP</span>
-                  <span className="material-symbols-outlined text-text-muted text-[14px] mt-2">arrow_forward</span>
-                  <div className="flex-1 flex flex-col gap-1">
+                  <span className="text-xs font-semibold text-text-main sm:text-right sm:text-sm sm:pt-2">MCP</span>
+                  <span className="material-symbols-outlined hidden text-text-muted text-[14px] mt-2 sm:inline">arrow_forward</span>
+                  <div className="flex-1 min-w-0 flex flex-col gap-1">
                     {/* Preset plugins */}
                     {plugins.filter((p) => p.name !== "exa").map((p) => (
                       <div key={p.name} className="flex items-center gap-2 px-2 py-1 bg-surface rounded border border-border">
@@ -370,7 +382,7 @@ export default function CoworkToolCard({
                             <span className="text-[9px] px-1 py-0.5 rounded bg-black/5 dark:bg-white/5 text-text-muted whitespace-nowrap">+{p.toolNames.length - 6}</span>
                           )}
                         </div>
-                        <button onClick={() => removePlugin(p.name)} className="shrink-0 hover:text-red-500 ml-auto">
+                        <button type="button" onClick={() => removePlugin(p.name)} className="shrink-0 hover:text-red-500 ml-auto" aria-label={`Remove ${p.title || p.name}`}>
                           <span className="material-symbols-outlined text-[12px]">close</span>
                         </button>
                       </div>
@@ -381,7 +393,7 @@ export default function CoworkToolCard({
                         <span className="text-xs font-medium min-w-0 truncate flex-shrink-0">{p.name}</span>
                         <span className="text-[8px] px-1 py-0.5 rounded bg-blue-500/10 text-blue-500 shrink-0">custom</span>
                         <span className="flex-1 text-[9px] text-text-muted truncate">{p.url}</span>
-                        <button onClick={() => setCustomPlugins(customPlugins.filter((x) => x.name !== p.name))} className="shrink-0 hover:text-red-500 ml-auto">
+                        <button type="button" onClick={() => setCustomPlugins(customPlugins.filter((x) => x.name !== p.name))} className="shrink-0 hover:text-red-500 ml-auto" aria-label={`Remove ${p.name}`}>
                           <span className="material-symbols-outlined text-[12px]">close</span>
                         </button>
                       </div>
@@ -390,11 +402,11 @@ export default function CoworkToolCard({
                       <div className="px-2 py-1.5 bg-surface rounded border border-border text-xs text-text-muted">No MCPs added</div>
                     )}
                     {/* Actions row */}
-                    <div className="flex items-center gap-2 mt-0.5">
-                      <button onClick={() => setMarketplaceOpen(true)} className="px-2 py-1 rounded border text-xs bg-primary/10 border-primary/40 text-primary hover:bg-primary/20 cursor-pointer whitespace-nowrap">
+                    <div className="flex flex-wrap items-center gap-2 mt-0.5">
+                      <button type="button" onClick={() => setMarketplaceOpen(true)} className="min-h-[44px] sm:min-h-0 px-3 sm:px-2 py-2 sm:py-1 rounded border text-xs bg-primary/10 border-primary/40 text-primary hover:bg-primary/20 cursor-pointer whitespace-nowrap">
                         + Browse
                       </button>
-                      <button onClick={() => { setAddMcpForm({ name: "", url: "" }); setAddMcpOpen(true); }} className="px-2 py-1 rounded border text-xs bg-surface border-border text-text-muted hover:border-primary hover:text-primary cursor-pointer whitespace-nowrap">
+                      <button type="button" onClick={() => { setAddMcpForm({ name: "", url: "" }); setAddMcpOpen(true); }} className="min-h-[44px] sm:min-h-0 px-3 sm:px-2 py-2 sm:py-1 rounded border text-xs bg-surface border-border text-text-muted hover:border-primary hover:text-primary cursor-pointer whitespace-nowrap">
                         + Custom
                       </button>
                       <a href="https://mcp.so" target="_blank" rel="noopener noreferrer" className="text-[10px] text-text-muted hover:text-primary underline ml-auto">Find MCPs →</a>
@@ -403,8 +415,8 @@ export default function CoworkToolCard({
                 </div>
 
                 <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-[8rem_auto_1fr] sm:items-start sm:gap-2">
-                  <span className="w-32 shrink-0 text-sm font-semibold text-text-main text-right pt-1">Tools</span>
-                  <span className="material-symbols-outlined text-text-muted text-[14px] mt-1.5">arrow_forward</span>
+                  <span className="text-xs font-semibold text-text-main sm:text-right sm:text-sm sm:pt-1">Tools</span>
+                  <span className="material-symbols-outlined hidden text-text-muted text-[14px] mt-1.5 sm:inline">arrow_forward</span>
                   <div className="flex-1 flex flex-col gap-1.5">
                     {(() => {
                       const exaEnabled = plugins.some((p) => p.name === "exa");
@@ -454,8 +466,8 @@ export default function CoworkToolCard({
 
                 {Array.isArray(status?.localStdioPlugins) && status.localStdioPlugins.filter((p) => p.name !== "browsermcp").length > 0 && (
                   <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-[8rem_auto_1fr] sm:items-start sm:gap-2">
-                    <span className="w-32 shrink-0 text-sm font-semibold text-text-main text-right pt-1">Local Plugins</span>
-                    <span className="material-symbols-outlined text-text-muted text-[14px] mt-1.5">arrow_forward</span>
+                    <span className="text-xs font-semibold text-text-main sm:text-right sm:text-sm sm:pt-1">Local Plugins</span>
+                    <span className="material-symbols-outlined hidden text-text-muted text-[14px] mt-1.5 sm:inline">arrow_forward</span>
                     <div className="flex-1 flex flex-col gap-2">
                       <div className="flex flex-col gap-1.5 px-2 py-1.5 bg-surface rounded border border-border">
                         {status.localStdioPlugins.filter((p) => p.name !== "browsermcp").map((p) => {
@@ -554,54 +566,54 @@ export default function CoworkToolCard({
       />
 
       {/* Add Custom MCP modal */}
-      {addMcpOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40" onClick={() => setAddMcpOpen(false)}>
-          <div className="bg-surface border border-border rounded-xl shadow-xl w-full max-w-sm mx-4 p-5 flex flex-col gap-4" onClick={(e) => e.stopPropagation()}>
-            <div className="flex items-center justify-between">
-              <h3 className="font-semibold text-sm">Add Custom MCP</h3>
-              <button onClick={() => setAddMcpOpen(false)} className="text-text-muted hover:text-text-main">
-                <span className="material-symbols-outlined text-[18px]">close</span>
-              </button>
-            </div>
-
-            <div className="flex flex-col gap-2">
-              <div className="flex flex-col gap-1">
-                <label className="text-[11px] text-text-muted font-medium">Name</label>
-                <input
-                  type="text"
-                  placeholder="my-mcp"
-                  value={addMcpForm.name}
-                  onChange={(e) => setAddMcpForm((f) => ({ ...f, name: e.target.value.replace(/\s+/g, "-").toLowerCase() }))}
-                  className="px-2 py-1.5 rounded border border-border bg-surface text-xs outline-none focus:border-primary"
-                />
-              </div>
-              <div className="flex flex-col gap-1">
-                <label className="text-[11px] text-text-muted font-medium">SSE URL</label>
-                <input
-                  type="text"
-                  placeholder="https://your-mcp-server.com/sse"
-                  value={addMcpForm.url}
-                  onChange={(e) => setAddMcpForm((f) => ({ ...f, url: e.target.value }))}
-                  className="px-2 py-1.5 rounded border border-border bg-surface text-xs outline-none focus:border-primary"
-                />
-              </div>
-            </div>
-
-            <div className="flex gap-2 justify-end">
-              <button onClick={() => setAddMcpOpen(false)} className="px-3 py-1.5 rounded border border-border text-xs text-text-muted hover:bg-surface cursor-pointer">Cancel</button>
-              <button
-                onClick={() => {
-                  const name = addMcpForm.name.trim();
-                  if (!name || !addMcpForm.url.trim()) return;
-                  setCustomPlugins((prev) => [...prev.filter((x) => x.name !== name), { name, url: addMcpForm.url.trim(), transport: "sse", custom: true }]);
-                  setAddMcpOpen(false);
-                }}
-                className="px-3 py-1.5 rounded bg-primary text-white text-xs font-medium hover:opacity-90 cursor-pointer"
-              >Add</button>
-            </div>
+      <Modal
+        isOpen={addMcpOpen}
+        onClose={() => setAddMcpOpen(false)}
+        title="Add Custom MCP"
+        size="sm"
+        footer={
+          <>
+            <Button variant="secondary" size="sm" onClick={() => setAddMcpOpen(false)}>
+              Cancel
+            </Button>
+            <Button
+              variant="primary"
+              size="sm"
+              onClick={() => {
+                const name = addMcpForm.name.trim();
+                if (!name || !addMcpForm.url.trim()) return;
+                setCustomPlugins((prev) => [...prev.filter((x) => x.name !== name), { name, url: addMcpForm.url.trim(), transport: "sse", custom: true }]);
+                setAddMcpOpen(false);
+              }}
+            >
+              Add
+            </Button>
+          </>
+        }
+      >
+        <div className="flex flex-col gap-3">
+          <div className="flex flex-col gap-1">
+            <label className="text-xs text-text-muted font-medium">Name</label>
+            <input
+              type="text"
+              placeholder="my-mcp"
+              value={addMcpForm.name}
+              onChange={(e) => setAddMcpForm((f) => ({ ...f, name: e.target.value.replace(/\s+/g, "-").toLowerCase() }))}
+              className="min-h-[44px] sm:min-h-0 px-3 py-2 sm:py-1.5 rounded-lg border border-border bg-surface text-base sm:text-xs outline-none focus:border-primary"
+            />
+          </div>
+          <div className="flex flex-col gap-1">
+            <label className="text-xs text-text-muted font-medium">SSE URL</label>
+            <input
+              type="text"
+              placeholder="https://your-mcp-server.com/sse"
+              value={addMcpForm.url}
+              onChange={(e) => setAddMcpForm((f) => ({ ...f, url: e.target.value }))}
+              className="min-h-[44px] sm:min-h-0 px-3 py-2 sm:py-1.5 rounded-lg border border-border bg-surface text-base sm:text-xs outline-none focus:border-primary"
+            />
           </div>
         </div>
-      )}
+      </Modal>
     </Card>
   );
 }

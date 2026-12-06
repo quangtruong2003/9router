@@ -90,7 +90,7 @@ export async function POST(request) {
       },
     });
   } catch (error) {
-    console.log("Codex access token import error:", error);
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    console.error("Codex token import failed:", error?.name || "Error");
+    return NextResponse.json({ error: "Token import failed" }, { status: 500 });
   }
 }

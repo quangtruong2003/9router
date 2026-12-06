@@ -54,14 +54,15 @@ const PROVIDER_ORDER = [
 // same provider produce the same picker value (`alias/id`), so keeping the first
 // avoids duplicate rows. There is no per-connection metadata to preserve beyond
 // {id,name}. Empty array means "nothing live" so callers keep the static fallback.
+const EMPTY_LIVE_MODELS = [];
+
 function useLiveProviderModels(isOpen, connectionIds, label) {
-  const [models, setModels] = useState([]);
   const idsKey = (connectionIds ?? []).join("|");
+  const [state, setState] = useState({ key: "", models: EMPTY_LIVE_MODELS });
 
   useEffect(() => {
     const ids = idsKey ? idsKey.split("|") : [];
     if (!isOpen || ids.length === 0) {
-      setModels([]);
       return undefined;
     }
 
@@ -75,22 +76,24 @@ function useLiveProviderModels(isOpen, connectionIds, label) {
       .then((modelLists) => {
         if (cancelled) return;
         const seen = new Set();
-        setModels(modelLists.flat().filter((model) => {
+        const merged = modelLists.flat().filter((model) => {
           if (!model?.id || seen.has(model.id)) return false;
           seen.add(model.id);
           return true;
-        }));
+        });
+        setState({ key: idsKey, models: merged });
       })
       .catch((error) => {
         // Do not hide the static fallback when the account catalog is unavailable.
         console.warn(`Unable to load ${label} models for selector:`, error);
-        if (!cancelled) setModels([]);
+        if (!cancelled) setState({ key: idsKey, models: EMPTY_LIVE_MODELS });
       });
 
     return () => { cancelled = true; };
   }, [isOpen, idsKey, label]);
 
-  return models;
+  if (!isOpen || !idsKey || state.key !== idsKey) return EMPTY_LIVE_MODELS;
+  return state.models;
 }
 
 export default function ModelSelectModal({
@@ -114,20 +117,21 @@ export default function ModelSelectModal({
   // Live-fetched connections on modal open, fallback to activeProviders prop
   const [fetchedConnections, setFetchedConnections] = useState(null);
 
-  const fetchConnections = async () => {
-    try {
-      const res = await fetch("/api/providers");
-      if (!res.ok) throw new Error(`Failed to fetch providers: ${res.status}`);
-      const data = await res.json();
-      setFetchedConnections(data.connections || []);
-    } catch (error) {
-      console.error("Error fetching providers in ModelSelectModal:", error);
-      setFetchedConnections([]);
-    }
-  };
-
   useEffect(() => {
-    if (isOpen) fetchConnections();
+    if (!isOpen) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetch("/api/providers");
+        if (!res.ok) throw new Error(`Failed to fetch providers: ${res.status}`);
+        const data = await res.json();
+        if (!cancelled) setFetchedConnections(data.connections || []);
+      } catch (error) {
+        console.error("Error fetching providers in ModelSelectModal:", error);
+        if (!cancelled) setFetchedConnections([]);
+      }
+    })();
+    return () => { cancelled = true; };
   }, [isOpen]);
 
   const effectiveConnections = useMemo(() => {
@@ -197,68 +201,54 @@ export default function ModelSelectModal({
   const commandcodeModels = useLiveProviderModels(isOpen, commandcodeConnectionIds, "CommandCode");
 
 
-  const fetchCombos = async () => {
-    try {
-      const res = await fetch("/api/combos");
-      if (!res.ok) throw new Error(`Failed to fetch combos: ${res.status}`);
-      const data = await res.json();
-      setCombos(data.combos || []);
-    } catch (error) {
-      console.error("Error fetching combos:", error);
-      setCombos([]);
-    }
-  };
-
   useEffect(() => {
-    if (isOpen) fetchCombos();
-  }, [isOpen]);
+    if (!isOpen) return;
+    let cancelled = false;
+    fetch("/api/combos")
+      .then((res) => {
+        if (!res.ok) throw new Error(`Failed to fetch combos: ${res.status}`);
+        return res.json();
+      })
+      .then((data) => { if (!cancelled) setCombos(data.combos || []); })
+      .catch((error) => {
+        console.error("Error fetching combos:", error);
+        if (!cancelled) setCombos([]);
+      });
 
-  const fetchProviderNodes = async () => {
-    try {
-      const res = await fetch("/api/provider-nodes");
-      if (!res.ok) throw new Error(`Failed to fetch provider nodes: ${res.status}`);
-      const data = await res.json();
-      setProviderNodes(data.nodes || []);
-    } catch (error) {
-      console.error("Error fetching provider nodes:", error);
-      setProviderNodes([]);
-    }
-  };
+    fetch("/api/provider-nodes")
+      .then((res) => {
+        if (!res.ok) throw new Error(`Failed to fetch provider nodes: ${res.status}`);
+        return res.json();
+      })
+      .then((data) => { if (!cancelled) setProviderNodes(data.nodes || []); })
+      .catch((error) => {
+        console.error("Error fetching provider nodes:", error);
+        if (!cancelled) setProviderNodes([]);
+      });
 
-  useEffect(() => {
-    if (isOpen) fetchProviderNodes();
-  }, [isOpen]);
+    fetch("/api/models/custom")
+      .then((res) => {
+        if (!res.ok) throw new Error(`Failed to fetch custom models: ${res.status}`);
+        return res.json();
+      })
+      .then((data) => { if (!cancelled) setCustomModels(data.models || []); })
+      .catch((error) => {
+        console.error("Error fetching custom models:", error);
+        if (!cancelled) setCustomModels([]);
+      });
 
-  const fetchCustomModels = async () => {
-    try {
-      const res = await fetch("/api/models/custom");
-      if (!res.ok) throw new Error(`Failed to fetch custom models: ${res.status}`);
-      const data = await res.json();
-      setCustomModels(data.models || []);
-    } catch (error) {
-      console.error("Error fetching custom models:", error);
-      setCustomModels([]);
-    }
-  };
+    fetch("/api/models/disabled")
+      .then((res) => {
+        if (!res.ok) throw new Error(`Failed to fetch disabled models: ${res.status}`);
+        return res.json();
+      })
+      .then((data) => { if (!cancelled) setDisabledModels(data.disabled || {}); })
+      .catch((error) => {
+        console.error("Error fetching disabled models:", error);
+        if (!cancelled) setDisabledModels({});
+      });
 
-  useEffect(() => {
-    if (isOpen) fetchCustomModels();
-  }, [isOpen]);
-
-  const fetchDisabledModels = async () => {
-    try {
-      const res = await fetch("/api/models/disabled");
-      if (!res.ok) throw new Error(`Failed to fetch disabled models: ${res.status}`);
-      const data = await res.json();
-      setDisabledModels(data.disabled || {});
-    } catch (error) {
-      console.error("Error fetching disabled models:", error);
-      setDisabledModels({});
-    }
-  };
-
-  useEffect(() => {
-    if (isOpen) fetchDisabledModels();
+    return () => { cancelled = true; };
   }, [isOpen]);
 
   const allProviders = useMemo(() => ({ ...OAUTH_PROVIDERS, ...FREE_PROVIDERS, ...FREE_TIER_PROVIDERS, ...APIKEY_PROVIDERS }), []);
@@ -562,15 +552,14 @@ export default function ModelSelectModal({
     return combos.filter(c => matchesSearch(c.name, parsedQuery));
   }, [combos, parsedQuery, kindFilter, capFilter]);
 
-  // Sort models alphabetically, with added models floated to top
-  const sortModels = (models) => {
-    const added = models.filter(m => addedModelValues.includes(m.value)).sort((a, b) => a.name.localeCompare(b.name));
-    const rest = models.filter(m => !addedModelValues.includes(m.value)).sort((a, b) => a.name.localeCompare(b.name));
-    return [...added, ...rest];
-  };
-
   // Filter models by search query (supports substring, regex, and negation !token / -token)
   const filteredGroups = useMemo(() => {
+    const sortModels = (models) => {
+      const added = models.filter(m => addedModelValues.includes(m.value)).sort((a, b) => a.name.localeCompare(b.name));
+      const rest = models.filter(m => !addedModelValues.includes(m.value)).sort((a, b) => a.name.localeCompare(b.name));
+      return [...added, ...rest];
+    };
+
     const filtered = {};
     Object.entries(groupedModels).forEach(([providerId, group]) => {
       let models = group.models;
@@ -608,7 +597,7 @@ export default function ModelSelectModal({
     });
 
     return filtered;
-  }, [groupedModels, parsedQuery, addedModelValues, allowProviderWildcard]);
+  }, [groupedModels, parsedQuery, addedModelValues, allowProviderWildcard, capFilter, getCaps]);
 
   // Visible models available for batch actions (excluding placeholders)
   const visibleModels = useMemo(() => {
@@ -699,9 +688,9 @@ export default function ModelSelectModal({
             value={searchQuery}
             onChange={(e) => handleSearchChange(e.target.value)}
             onKeyDown={(e) => { if (e.key === "Escape") clearSearchQuery(); }}
-            className="w-full pl-8 pr-20 py-1.5 bg-surface border border-border rounded text-xs focus:outline-none focus:ring-1 focus:ring-primary/50"
+            className="w-full min-h-[44px] sm:min-h-0 pl-8 pr-20 py-2 sm:py-1.5 bg-surface border border-border rounded text-xs focus:outline-none focus:ring-1 focus:ring-primary/50"
           />
-          <div className="absolute right-2 top-1/2 -translate-y-1/2 flex items-center gap-1">
+          <div className="absolute right-1 sm:right-2 top-1/2 -translate-y-1/2 flex items-center gap-1">
             {parsedQuery.isRegex && (
               <span className="text-[10px] px-1 py-0.2 rounded bg-primary/10 text-primary font-mono font-medium">
                 regex
@@ -716,7 +705,7 @@ export default function ModelSelectModal({
               <button
                 type="button"
                 onClick={clearSearchQuery}
-                className="text-text-muted hover:text-text-main cursor-pointer p-0.5 rounded"
+                className="flex size-11 sm:size-6 items-center justify-center text-text-muted hover:text-text-main cursor-pointer rounded"
                 title="Clear search"
                 aria-label="Clear search"
               >
@@ -778,7 +767,7 @@ export default function ModelSelectModal({
                     key={combo.id}
                     onClick={() => handleSelect({ id: combo.name, name: combo.name, value: combo.name })}
                     className={`
-                      px-2 py-1 rounded-xl text-xs font-medium transition-all border hover:cursor-pointer flex items-center gap-1
+                      px-2 py-1 rounded-xl text-xs font-medium transition-colors duration-[140ms] border hover:cursor-pointer flex items-center gap-1
                       ${isSelected
                         ? "bg-primary text-white border-primary"
                         : addedModelValues.includes(combo.name)
@@ -831,7 +820,7 @@ export default function ModelSelectModal({
                   type="button"
                   onClick={() => handleSelect({ value: wildcardValue, name: wildcardValue })}
                   title={isWildcardAdded ? `Click to remove wildcard ${wildcardValue}` : `Click to allow all models from ${group.name} (${wildcardValue})`}
-                  className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-xs font-medium transition-all cursor-pointer border ${
+                  className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-xs font-medium transition-colors duration-[140ms] cursor-pointer border ${
                     isWildcardAdded
                       ? "bg-primary text-white border-primary shadow-2xs hover:bg-primary-hover"
                       : "text-primary border-transparent hover:bg-primary/10 hover:border-primary/20"
@@ -866,7 +855,7 @@ export default function ModelSelectModal({
                     onClick={() => handleSelect(model)}
                     title={isPlaceholder ? "Select to pre-fill, then edit model ID in the input" : undefined}
                     className={`
-                      px-2 py-1 rounded-xl text-xs font-medium transition-all border hover:cursor-pointer
+                      px-2 py-1 rounded-xl text-xs font-medium transition-colors duration-[140ms] border hover:cursor-pointer
                       ${isPlaceholder
                         ? "border-dashed border-border text-text-muted hover:border-primary/50 hover:text-primary bg-surface italic"
                         : isSelected

@@ -1,7 +1,8 @@
 "use client";
 
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import { Card, Button, ModelSelectModal, ManualConfigModal, Tooltip } from "@/shared/components";
+import useSettingsStore from "@/store/settingsStore";
 import Image from "next/image";
 import BaseUrlSelect from "./BaseUrlSelect";
 import { rememberEndpoint } from "./cliEndpointPresets";
@@ -44,6 +45,7 @@ export default function ClaudeToolCard({
   tailscaleUrl,
 }) {
   const [claudeStatus, setClaudeStatus] = useState(initialStatus || null);
+  const [prevInitialStatus, setPrevInitialStatus] = useState(initialStatus);
   const [checkingClaude, setCheckingClaude] = useState(false);
   const [applying, setApplying] = useState(false);
   const [restoring, setRestoring] = useState(false);
@@ -51,15 +53,37 @@ export default function ClaudeToolCard({
   const [showInstallGuide, setShowInstallGuide] = useState(false);
   const [modalOpen, setModalOpen] = useState(false);
   const [currentEditingAlias, setCurrentEditingAlias] = useState(null);
-  const [selectedApiKey, setSelectedApiKey] = useState("");
+  const [selectedApiKey, setSelectedApiKey] = useState(() => initialStatus?.settings?.env?.ANTHROPIC_AUTH_TOKEN || null);
   const [modelAliases, setModelAliases] = useState({});
   const [showManualConfigModal, setShowManualConfigModal] = useState(false);
   const [customBaseUrl, setCustomBaseUrl] = useState("");
   const [ccFilterNaming, setCcFilterNaming] = useState(false);
-  const [exaMcpEnabled, setExaMcpEnabled] = useState(false);
-  const [autoCompactWindow, setAutoCompactWindow] = useState("");
-  const [oneMContext, setOneMContext] = useState(false);
+  const [exaMcpEnabled, setExaMcpEnabled] = useState(() => !!initialStatus?.exaMcpEnabled);
+  const [autoCompactWindow, setAutoCompactWindow] = useState(
+    () => initialStatus?.settings?.env?.CLAUDE_CODE_AUTO_COMPACT_WINDOW || ""
+  );
+  const [oneMContext, setOneMContext] = useState(() => {
+    const env = initialStatus?.settings?.env;
+    return env ? tool.defaultModels.some((model) => env[model.envKey]?.endsWith("[1m]")) : false;
+  });
   const hasInitializedModels = useRef(false);
+
+  // Render-phase sync when parent supplies updated initialStatus (avoids setState inside useEffect)
+  if (initialStatus && initialStatus !== prevInitialStatus) {
+    setPrevInitialStatus(initialStatus);
+    setClaudeStatus(initialStatus);
+    setExaMcpEnabled(!!initialStatus.exaMcpEnabled);
+    const env = initialStatus.settings?.env;
+    setAutoCompactWindow(env?.CLAUDE_CODE_AUTO_COMPACT_WINDOW || "");
+    if (env?.ANTHROPIC_AUTH_TOKEN) {
+      setSelectedApiKey(env.ANTHROPIC_AUTH_TOKEN);
+    }
+    if (env) {
+      setOneMContext(tool.defaultModels.some((model) => env[model.envKey]?.endsWith("[1m]")));
+    }
+  }
+
+  const effectiveSelectedApiKey = selectedApiKey ?? apiKeys?.[0]?.key ?? "";
 
   // Claude Code only string-matches the marker against the model name, so it
   // applies to any id — the user decides which models are worth declaring as 1M.
@@ -91,54 +115,7 @@ export default function ClaudeToolCard({
 
   const configStatus = getConfigStatus();
 
-  useEffect(() => {
-    if (apiKeys?.length > 0 && !selectedApiKey) {
-      setSelectedApiKey(apiKeys[0].key);
-    }
-  }, [apiKeys, selectedApiKey]);
-
-  useEffect(() => {
-    if (initialStatus) {
-      setClaudeStatus(initialStatus);
-      setExaMcpEnabled(!!initialStatus.exaMcpEnabled);
-    }
-  }, [initialStatus]);
-
-  useEffect(() => {
-    const v = claudeStatus?.settings?.env?.CLAUDE_CODE_AUTO_COMPACT_WINDOW;
-    setAutoCompactWindow(v || "");
-  }, [claudeStatus?.settings?.env?.CLAUDE_CODE_AUTO_COMPACT_WINDOW]);
-
-  useEffect(() => {
-    const env = claudeStatus?.settings?.env;
-    if (!env) return;
-    setOneMContext(tool.defaultModels.some((model) => env[model.envKey]?.endsWith("[1m]")));
-  }, [claudeStatus?.settings?.env, tool.defaultModels]);
-
-  useEffect(() => {
-    if (isExpanded) {
-      if (!claudeStatus) checkClaudeStatus();
-      fetchModelAliases();
-    }
-  }, [isExpanded]);
-
-  useEffect(() => {
-    fetch("/api/settings").then(r => r.json()).then(data => {
-      setCcFilterNaming(!!data.ccFilterNaming);
-    }).catch(() => {});
-  }, []);
-
-  const handleCcFilterNamingToggle = async (e) => {
-    const value = e.target.checked;
-    setCcFilterNaming(value);
-    await fetch("/api/settings", {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ ccFilterNaming: value }),
-    }).catch(() => {});
-  };
-
-  const fetchModelAliases = async () => {
+  const fetchModelAliases = useCallback(async () => {
     try {
       const res = await fetch("/api/models/alias");
       const data = await res.json();
@@ -146,45 +123,77 @@ export default function ClaudeToolCard({
     } catch (error) {
       console.log("Error fetching model aliases:", error);
     }
-  };
+  }, []);
 
-  useEffect(() => {
-    if (claudeStatus?.installed && !hasInitializedModels.current) {
-      hasInitializedModels.current = true;
-      const env = claudeStatus.settings?.env || {};
-
-      tool.defaultModels.forEach((model) => {
-        if (model.envKey) {
-          // Kept verbatim (marker included) so the input matches what is on disk;
-          // withContextMarker strips before appending, so re-applying cannot double it.
-          const value = env[model.envKey] || model.defaultValue || "";
-          // Only sync initial values from file once
-          if (value) {
-            onModelMappingChange(model.alias, value);
-          }
-        }
-      });
-      // Restore key from settings.json; ApiKeySelect matches it against saved presets
-      const tokenFromFile = env.ANTHROPIC_AUTH_TOKEN;
-      if (tokenFromFile) {
-        setSelectedApiKey(tokenFromFile);
-      }
-    }
-  }, [claudeStatus, apiKeys, tool.defaultModels, onModelMappingChange]);
-
-  const checkClaudeStatus = async () => {
+  const checkClaudeStatus = useCallback(async () => {
     setCheckingClaude(true);
     try {
       const res = await fetch("/api/cli-tools/claude-settings");
       const data = await res.json();
       setClaudeStatus(data);
       setExaMcpEnabled(!!data.exaMcpEnabled);
+      const env = data?.settings?.env;
+      setAutoCompactWindow(env?.CLAUDE_CODE_AUTO_COMPACT_WINDOW || "");
+      if (env) {
+        setOneMContext(tool.defaultModels.some((model) => env[model.envKey]?.endsWith("[1m]")));
+      }
+      if (data?.installed && !hasInitializedModels.current) {
+        hasInitializedModels.current = true;
+        const safeEnv = env || {};
+        tool.defaultModels.forEach((model) => {
+          if (model.envKey) {
+            const value = safeEnv[model.envKey] || model.defaultValue || "";
+            if (value) onModelMappingChange(model.alias, value);
+          }
+        });
+        if (safeEnv.ANTHROPIC_AUTH_TOKEN) {
+          setSelectedApiKey(safeEnv.ANTHROPIC_AUTH_TOKEN);
+        }
+      }
     } catch (error) {
       setClaudeStatus({ installed: false, error: error.message });
     } finally {
       setCheckingClaude(false);
     }
+  }, [tool.defaultModels, onModelMappingChange]);
+
+  useEffect(() => {
+    if (!isExpanded) return;
+    let cancelled = false;
+    queueMicrotask(() => {
+      if (cancelled) return;
+      if (!claudeStatus) checkClaudeStatus();
+      fetchModelAliases();
+    });
+    return () => { cancelled = true; };
+  }, [isExpanded, claudeStatus, checkClaudeStatus, fetchModelAliases]);
+
+  useEffect(() => {
+    let cancelled = false;
+    useSettingsStore.getState().fetchSettings().then((data) => {
+      if (!cancelled && data) setCcFilterNaming(!!data.ccFilterNaming);
+    }).catch(() => {});
+    return () => { cancelled = true; };
+  }, []);
+
+  const handleCcFilterNamingToggle = async (e) => {
+    const value = e.target.checked;
+    setCcFilterNaming(value);
+    await useSettingsStore.getState().patchSettings({ ccFilterNaming: value });
   };
+
+  // One-time sync when parent pre-populates initialStatus synchronously
+  useEffect(() => {
+    if (!initialStatus?.installed || hasInitializedModels.current) return;
+    hasInitializedModels.current = true;
+    const env = initialStatus.settings?.env || {};
+    tool.defaultModels.forEach((model) => {
+      if (model.envKey) {
+        const value = env[model.envKey] || model.defaultValue || "";
+        if (value) onModelMappingChange(model.alias, value);
+      }
+    });
+  }, [initialStatus, tool.defaultModels, onModelMappingChange]);
 
   const getEffectiveBaseUrl = () => {
     const url = customBaseUrl || baseUrl;
@@ -203,8 +212,7 @@ export default function ClaudeToolCard({
       const env = { ANTHROPIC_BASE_URL: getEffectiveBaseUrl() };
 
       // Get key from dropdown, fallback to first key or sk_9router for localhost
-      const keyToUse = selectedApiKey?.trim()
-        || (apiKeys?.length > 0 ? apiKeys[0].key : null)
+      const keyToUse = effectiveSelectedApiKey?.trim()
         || (!cloudEnabled ? "sk_9router" : null);
 
       if (keyToUse) {
@@ -250,7 +258,7 @@ export default function ClaudeToolCard({
       if (res.ok) {
         setMessage({ type: "success", text: "Settings reset successfully!" });
         tool.defaultModels.forEach((model) => onModelMappingChange(model.alias, model.defaultValue || ""));
-        setSelectedApiKey("");
+        setSelectedApiKey(null);
         setExaMcpEnabled(false);
         setAutoCompactWindow("");
         setOneMContext(false);
@@ -275,8 +283,8 @@ export default function ClaudeToolCard({
 
   // Generate settings.json content for manual copy
   const getManualConfigs = () => {
-    const keyToUse = (selectedApiKey && selectedApiKey.trim())
-      ? selectedApiKey
+    const keyToUse = (effectiveSelectedApiKey && effectiveSelectedApiKey.trim())
+      ? effectiveSelectedApiKey
       : (!cloudEnabled ? "sk_9router" : "<API_KEY_FROM_DASHBOARD>");
     const env = { ANTHROPIC_BASE_URL: getEffectiveBaseUrl(), ANTHROPIC_AUTH_TOKEN: keyToUse };
     tool.defaultModels.forEach((model) => {
@@ -394,7 +402,7 @@ export default function ClaudeToolCard({
                 <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-[8rem_auto_1fr_auto] sm:items-center sm:gap-2">
                   <span className="text-xs font-semibold text-text-main sm:text-right sm:text-sm">API Key</span>
                   <span className="material-symbols-outlined hidden text-text-muted text-[14px] sm:inline">arrow_forward</span>
-                  <ApiKeySelect value={selectedApiKey} onChange={setSelectedApiKey} apiKeys={apiKeys} cloudEnabled={cloudEnabled} />
+                  <ApiKeySelect value={effectiveSelectedApiKey} onChange={setSelectedApiKey} apiKeys={apiKeys} cloudEnabled={cloudEnabled} />
                 </div>
 
                 {/* Model Mappings */}
@@ -409,22 +417,25 @@ export default function ClaudeToolCard({
                           value={modelMappings[model.alias] || ""}
                           onChange={(e) => onModelMappingChange(model.alias, e.target.value)}
                           placeholder="provider/model-id"
-                          className="w-full min-w-0 pl-2 pr-7 py-2 bg-surface rounded border border-border text-xs focus:outline-none focus:ring-1 focus:ring-primary/50 sm:py-1.5"
+                          className="w-full min-w-0 min-h-[44px] sm:min-h-0 pl-2 pr-11 sm:pr-7 py-2 bg-surface rounded border border-border text-xs focus:outline-none focus:ring-1 focus:ring-primary/50 sm:py-1.5"
                         />
                         {modelMappings[model.alias] && (
                           <button
+                            type="button"
                             onClick={() => onModelMappingChange(model.alias, "")}
-                            className="absolute right-1 top-1/2 -translate-y-1/2 p-0.5 text-text-muted hover:text-red-500 rounded transition-colors"
+                            className="absolute right-0 sm:right-1 top-1/2 -translate-y-1/2 flex size-11 sm:size-6 items-center justify-center text-text-muted hover:text-red-500 rounded transition-colors"
                             title="Clear"
+                            aria-label={`Clear ${model.name}`}
                           >
                             <span className="material-symbols-outlined text-[14px]">close</span>
                           </button>
                         )}
                       </div>
                       <button
+                        type="button"
                         onClick={() => openModelSelector(model.alias)}
                         disabled={!hasActiveProviders}
-                        className={`rounded border px-2.5 py-2 text-xs transition-colors sm:py-1.5 whitespace-nowrap shrink-0 ${
+                        className={`min-h-[44px] sm:min-h-0 rounded border px-3 sm:px-2.5 py-2 text-xs transition-colors sm:py-1.5 whitespace-nowrap shrink-0 ${
                           hasActiveProviders
                             ? "bg-surface border-border text-text-main hover:border-primary cursor-pointer"
                             : "opacity-50 cursor-not-allowed border-border"
@@ -440,7 +451,7 @@ export default function ClaudeToolCard({
                 <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-[8rem_auto_1fr] sm:items-center sm:gap-2">
                   <span className="text-xs font-semibold text-text-main sm:text-right sm:text-sm">Auto-compact</span>
                   <span className="material-symbols-outlined hidden text-text-muted text-[14px] sm:inline">arrow_forward</span>
-                  <select value={autoCompactWindow} onChange={(e) => setAutoCompactWindow(e.target.value)} className="w-full min-w-0 px-2 py-2 bg-surface rounded border border-border text-xs focus:outline-none focus:ring-1 focus:ring-primary/50 sm:py-1.5">
+                  <select value={autoCompactWindow} onChange={(e) => setAutoCompactWindow(e.target.value)} className="w-full min-w-0 min-h-[44px] sm:min-h-0 px-2 py-2 bg-surface rounded border border-border text-xs focus:outline-none focus:ring-1 focus:ring-primary/50 sm:py-1.5">
                     {CONTEXT_OPTIONS.map((opt) => (
                       <option key={opt.label} value={opt.value}>{opt.label}</option>
                     ))}

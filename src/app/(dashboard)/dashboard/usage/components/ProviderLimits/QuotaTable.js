@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { formatResetTime, getRemainingPercentage } from "./utils";
 
 const PAGE_SIZE = 10;
@@ -91,7 +91,7 @@ export default function QuotaTable({
   showSortLabel = false,
   onHideQuota = null,
 }) {
-  const [page, setPage] = useState(1);
+  const [pageState, setPageState] = useState({ page: 1, sortMode });
 
   const normalizedQuotas = useMemo(
     () => quotas.map((quota, index) => ({
@@ -108,14 +108,18 @@ export default function QuotaTable({
   );
 
   const totalPages = Math.max(1, Math.ceil(sortedQuotas.length / PAGE_SIZE));
-
-  useEffect(() => {
-    setPage(1);
-  }, [sortMode, quotas]);
-
-  useEffect(() => {
-    setPage((currentPage) => Math.min(currentPage, totalPages));
-  }, [totalPages]);
+  // Reset to page 1 only when sortMode changes; clamp when visible row count shrinks.
+  // Avoid keying on `quotas` reference identity because ProviderLimits re-creates filtered
+  // arrays on every 1s countdown tick whenever any quota row is hidden.
+  const rawPage = pageState.sortMode === sortMode ? pageState.page : 1;
+  const page = Math.min(Math.max(1, rawPage), totalPages);
+  const setPage = (updater) => {
+    setPageState((prev) => {
+      const base = prev.sortMode === sortMode ? Math.min(prev.page, totalPages) : 1;
+      const next = typeof updater === "function" ? updater(base) : updater;
+      return { page: Math.min(Math.max(1, next), totalPages), sortMode };
+    });
+  };
 
   if (!quotas || quotas.length === 0) {
     return null;
@@ -216,8 +220,8 @@ export default function QuotaTable({
                   quota.remaining === 0 ? "border-black/10 dark:border-white/10" : "border-transparent"
                 }`}>
                   <div
-                    className={`h-full transition-all duration-300 ${colors.bg}`}
-                    style={{ width: `${Math.min(quota.remaining, 100)}%` }}
+                    className={`h-full w-full origin-left transition-transform duration-[220ms] ease-[var(--ease-out-expo)] ${colors.bg}`}
+                    style={{ transform: `scaleX(${Math.max(0, Math.min(quota.remaining, 100)) / 100})` }}
                   />
                 </div>
                 )}
@@ -281,7 +285,7 @@ export default function QuotaTable({
                 <button
                   type="button"
                   onClick={() => onHideQuota(quota)}
-                  className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-text-muted transition-colors hover:bg-black/5 hover:text-text-primary dark:hover:bg-white/5"
+                  className="inline-flex h-11 w-11 -my-2 -mr-1.5 sm:my-0 sm:mr-0 sm:h-6 sm:w-6 shrink-0 items-center justify-center rounded-md text-text-muted transition-colors hover:bg-black/5 hover:text-text-primary dark:hover:bg-white/5"
                   title="Hide this quota row"
                   aria-label={`Hide quota ${quota.name}`}
                 >
@@ -305,12 +309,12 @@ export default function QuotaTable({
               Page {page} / {totalPages}
             </span>
           </div>
-          <div className="mt-1.5 flex items-center justify-end gap-1">
+          <div className="mt-1.5 flex items-center justify-end gap-1.5">
             <button
               type="button"
               onClick={() => setPage((currentPage) => Math.max(1, currentPage - 1))}
               disabled={page === 1}
-              className="flex h-6 items-center rounded-md border border-black/10 px-2 text-[10px] text-text-primary transition-colors hover:bg-black/5 disabled:cursor-not-allowed disabled:opacity-40 dark:border-white/10 dark:hover:bg-white/5"
+              className="flex min-h-[44px] min-w-[44px] sm:min-h-0 sm:min-w-0 sm:h-6 items-center justify-center rounded-md border border-black/10 px-3 sm:px-2 text-xs sm:text-[10px] text-text-primary transition-colors hover:bg-black/5 disabled:cursor-not-allowed disabled:opacity-40 dark:border-white/10 dark:hover:bg-white/5"
             >
               Prev
             </button>
@@ -318,7 +322,7 @@ export default function QuotaTable({
               type="button"
               onClick={() => setPage((currentPage) => Math.min(totalPages, currentPage + 1))}
               disabled={page === totalPages}
-              className="flex h-6 items-center rounded-md border border-black/10 px-2 text-[10px] text-text-primary transition-colors hover:bg-black/5 disabled:cursor-not-allowed disabled:opacity-40 dark:border-white/10 dark:hover:bg-white/5"
+              className="flex min-h-[44px] min-w-[44px] sm:min-h-0 sm:min-w-0 sm:h-6 items-center justify-center rounded-md border border-black/10 px-3 sm:px-2 text-xs sm:text-[10px] text-text-primary transition-colors hover:bg-black/5 disabled:cursor-not-allowed disabled:opacity-40 dark:border-white/10 dark:hover:bg-white/5"
             >
               Next
             </button>

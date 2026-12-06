@@ -19,8 +19,10 @@ export const CATALOG_RAW_FILE = path.join(DATA_DIR, "model-catalog-raw.json");
 export const CATALOG_VERSION = 2;
 
 const EMPTY = { models: {}, providers: {} };
+const STAT_CHECK_TTL_MS = 5000;
 let cache = EMPTY;
 let cachedMtime = -1;
+let lastStatCheckAt = 0;
 
 // "zai-org/GLM-4.6V:free" -> "glm-4.6v"
 function baseId(model) {
@@ -30,6 +32,12 @@ function baseId(model) {
 }
 
 function load() {
+  const now = Date.now();
+  if (lastStatCheckAt > 0 && now - lastStatCheckAt < STAT_CHECK_TTL_MS) {
+    return cache;
+  }
+  lastStatCheckAt = now;
+
   let mtime;
   try {
     mtime = fs.statSync(CATALOG_FILE).mtimeMs;
@@ -72,6 +80,7 @@ export function getCatalogLimits(provider, model) {
 // Force a re-read on the next lookup (called right after a sync writes the file).
 export function invalidateCatalog() {
   cachedMtime = -1;
+  lastStatCheckAt = 0;
 }
 
 // Hand the reader to capabilities.js. That module is bundled into the browser

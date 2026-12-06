@@ -13,6 +13,15 @@ const useSettingsStore = create((set, get) => ({
 
   invalidate: () => set({ lastFetched: 0 }),
 
+  // Keep shared cache coherent when callers issue custom PATCH /api/settings requests
+  mergeSettings: (partial) => {
+    if (!partial || typeof partial !== "object") return;
+    set((state) => ({
+      settings: { ...(state.settings || {}), ...partial },
+      lastFetched: Date.now(),
+    }));
+  },
+
   // Skips network when cache is fresh; coalesce concurrent in-flight requests
   fetchSettings: async ({ force = false } = {}) => {
     const { lastFetched, settings } = get();
@@ -22,7 +31,7 @@ const useSettingsStore = create((set, get) => ({
     set({ loading: true, error: null });
     inFlightSettingsPromise = (async () => {
       try {
-        const res = await fetch("/api/settings");
+        const res = await fetch("/api/settings", { cache: "no-store" });
         const data = await res.json();
         if (res.ok) {
           set({ settings: data, loading: false, lastFetched: Date.now() });

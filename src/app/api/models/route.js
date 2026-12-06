@@ -6,54 +6,70 @@ import { getProviderAlias, ALIAS_TO_ID } from "@/shared/constants/providers";
 import { getCapabilitiesForModel } from "open-sse/providers/capabilities.js";
 import { getThinkingLevels } from "open-sse/providers/thinkingLevels.js";
 
+const STATIC_META_TTL_MS = 30000;
+let cachedStaticMeta = null;
+let cachedStaticMetaAt = 0;
+
+function getStaticModelMeta() {
+  const now = Date.now();
+  if (cachedStaticMeta && now - cachedStaticMetaAt < STATIC_META_TTL_MS) {
+    return cachedStaticMeta;
+  }
+  cachedStaticMeta = AI_MODELS.map((m) => {
+    const fullModel = `${m.provider}/${m.model}`;
+    const providerAlias = getProviderAlias(m.provider) || m.provider;
+    const routedModel = `${providerAlias}/${m.model}`;
+    const c = getCapabilitiesForModel(m.provider, m.model);
+    const thinkingLevels = getThinkingLevels(m.provider, m.model);
+    return {
+      raw: m,
+      providerAlias,
+      fullModel,
+      routedModel,
+      thinkingLevels: Array.isArray(thinkingLevels) && thinkingLevels.length > 0 ? thinkingLevels : null,
+      caps: {
+        vision: c.vision,
+        search: c.search,
+        reasoning: c.reasoning,
+        contextWindow: c.contextWindow,
+        maxOutput: c.maxOutput,
+      },
+    };
+  });
+  cachedStaticMetaAt = now;
+  return cachedStaticMeta;
+}
+
 // GET /api/models - Get models with aliases
 export async function GET() {
   try {
-    const modelAliases = await getModelAliases();
-    const disabled = await getDisabledModels();
+    const [modelAliases, disabled, rawCustomModels] = await Promise.all([
+      getModelAliases(),
+      getDisabledModels(),
+      getCustomModels(),
+    ]);
 
-    const models = AI_MODELS
-      .filter((m) => {
-        const alias = getProviderAlias(m.provider) || m.provider;
-        const list = disabled[alias] || disabled[m.provider] || [];
-        return !list.includes(m.model);
-      })
-      .map((m) => {
-        const fullModel = `${m.provider}/${m.model}`;
-        const providerAlias = getProviderAlias(m.provider) || m.provider;
-        const routedModel = `${providerAlias}/${m.model}`;
-        const c = getCapabilitiesForModel(m.provider, m.model);
-        const thinkingLevels = getThinkingLevels(m.provider, m.model);
-        return {
-          ...m,
-          fullModel,
-          routedModel,
-          alias: modelAliases[fullModel] || m.model,
-          // Same per-model set /v1/models already publishes, so CLI-tool cards can
-          // seed thinking levels instead of guessing them (Pi, opencode).
-          ...(Array.isArray(thinkingLevels) && thinkingLevels.length > 0 ? { thinking_levels: thinkingLevels } : {}),
-          caps: {
-            vision: c.vision,
-            search: c.search,
-            reasoning: c.reasoning,
-            contextWindow: c.contextWindow,
-            maxOutput: c.maxOutput,
-          },
-        };
+    const models = [];
+    const seenFull = new Set();
+    const seenRouted = new Set();
+
+    for (const entry of getStaticModelMeta()) {
+      const { raw: m, providerAlias, fullModel, routedModel, thinkingLevels, caps } = entry;
+      const list = disabled[providerAlias] || disabled[m.provider] || [];
+      if (list.includes(m.model)) continue;
+      seenFull.add(fullModel);
+      seenRouted.add(routedModel);
+      models.push({
+        ...m,
+        fullModel,
+        routedModel,
+        alias: modelAliases[fullModel] || m.model,
+        ...(thinkingLevels ? { thinking_levels: thinkingLevels } : {}),
+        caps,
       });
+    }
 
-    // Custom models ride along; their stored caps override the name heuristic.
-    // A custom row whose provider alias routes to an already-listed model is a
-    // pure shadow: the real entry wins (and is listed first), but this row would
-    // land later with the same routedModel key and the client's last-write-wins
-    // map then serves its thinner caps (a pre-registry "add custom model" row
-    // stores {vision, reasoning} only — no contextWindow). Drop the shadow and
-    // resolve the survivors' provider id, not the UI alias: the capability
-    // tables are keyed by provider id, and an alias like `ocg` misses the
-    // provider-scoped entries and falls back to the generic patterns.
-    const seenFull = new Set(models.map((m) => m.fullModel));
-    const seenRouted = new Set(models.map((m) => m.routedModel));
-    const customModels = (await getCustomModels()).filter((m) => {
+    const customModels = rawCustomModels.filter((m) => {
       if (!m?.id || (m.kind || m.type || "llm") !== "llm") return false;
       if (seenRouted.has(`${m.providerAlias}/${m.id}`)) return false;
       return !seenFull.has(`${m.providerAlias}/${m.id}`);

@@ -10,7 +10,7 @@ import {
   Tooltip,
   ResponsiveContainer,
 } from "recharts";
-import { Card, Button } from "@/shared/components";
+import { Card, Button, SegmentedControl } from "@/shared/components";
 
 const fmtTokens = (n) => {
   if (n >= 1000000) return `${(n / 1000000).toFixed(2)}M`;
@@ -26,11 +26,11 @@ const fmtUptime = (ms) => {
 };
 
 const WINDOW_TABS = [
-  { id: "today", label: "Today" },
-  { id: "yesterday", label: "Yesterday" },
-  { id: "last7d", label: "7 days" },
-  { id: "last30d", label: "30 days" },
-  { id: "all", label: "All time" },
+  { value: "today", label: "Today" },
+  { value: "yesterday", label: "Yesterday" },
+  { value: "last7d", label: "7D" },
+  { value: "last30d", label: "30D" },
+  { value: "all", label: "All" },
 ];
 
 const REASON_LABELS = {
@@ -51,9 +51,9 @@ const REASON_LABELS = {
 function SummaryCard({ label, value, sub, tone }) {
   return (
     <Card className="p-4">
-      <p className="text-xs text-text-muted uppercase tracking-wide">{label}</p>
-      <p className={`text-xl font-semibold mt-1 ${tone || ""}`}>{value}</p>
-      {sub && <p className="text-xs text-text-muted mt-0.5">{sub}</p>}
+      <p className="text-xs text-text-muted uppercase tracking-wide truncate">{label}</p>
+      <p className={`text-xl font-semibold mt-1 truncate ${tone || ""}`}>{value}</p>
+      <p className="text-xs text-text-muted mt-0.5 min-h-[16px] truncate">{sub || "\u00A0"}</p>
     </Card>
   );
 }
@@ -66,19 +66,24 @@ export default function PxpipeClient() {
   const [windowId, setWindowId] = useState("last7d");
   const [loading, setLoading] = useState(true);
 
-  const refresh = useCallback(async () => {
-    setLoading(true);
+  const loadAll = useCallback(async () => {
     try {
-      const [statusRes, statsRes, logsRes] = await Promise.all([
+      const [statusRes, statsRes, logsRes, healthRes] = await Promise.all([
         fetch("/api/pxpipe/status", { headers: { "Cache-Control": "no-store" } }),
         fetch("/api/pxpipe/stats"),
         fetch("/api/pxpipe/logs?limit=50"),
+        fetch("/api/pxpipe/health", { method: "POST" }),
       ]);
-      setStatus(await statusRes.json());
-      setStats(await statsRes.json());
-      setLogs(await logsRes.json());
-      const healthRes = await fetch("/api/pxpipe/health", { method: "POST" });
-      setHealth(await healthRes.json());
+      const [statusData, statsData, logsData, healthData] = await Promise.all([
+        statusRes.json().catch(() => null),
+        statsRes.json().catch(() => null),
+        logsRes.json().catch(() => null),
+        healthRes.json().catch(() => null),
+      ]);
+      setStatus(statusData);
+      setStats(statsData);
+      setLogs(logsData);
+      setHealth(healthData);
     } catch {
       /* sections render placeholders */
     } finally {
@@ -86,9 +91,19 @@ export default function PxpipeClient() {
     }
   }, []);
 
+  const refresh = useCallback(async () => {
+    setLoading(true);
+    await loadAll();
+  }, [loadAll]);
+
   useEffect(() => {
-    refresh();
-  }, [refresh]);
+    let active = true;
+    (async () => {
+      if (!active) return;
+      await loadAll();
+    })();
+    return () => { active = false; };
+  }, [loadAll]);
 
   const w = stats?.windows?.[windowId];
   const statusLabel = !status
@@ -102,17 +117,17 @@ export default function PxpipeClient() {
           : "Stopped";
 
   return (
-    <div className="space-y-6 p-6">
+    <div className="space-y-5 min-w-0">
       <div className="flex items-center justify-between flex-wrap gap-3">
         <h2 className="text-lg font-semibold flex items-center gap-2">
           <span className="material-symbols-outlined text-primary">image</span>
           PXPIPE Dashboard
         </h2>
         <div className="flex items-center gap-2">
-          <a href="/dashboard/token-saver" className="text-xs text-primary underline hover:opacity-80">
+          <a href="/dashboard/token-saver" className="inline-flex min-h-[44px] sm:min-h-0 items-center text-xs text-primary underline hover:opacity-80">
             Token Saver settings
           </a>
-          <Button size="sm" variant="ghost" onClick={refresh} disabled={loading}>
+          <Button size="sm" variant="ghost" onClick={refresh} disabled={loading} className="min-w-[96px]">
             {loading ? "Refreshing…" : "Refresh"}
           </Button>
         </div>
@@ -133,23 +148,16 @@ export default function PxpipeClient() {
       </div>
 
       <Card className="p-4">
-        <div className="flex items-center justify-between flex-wrap gap-3 mb-4">
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-4 min-w-0">
           <h3 className="font-medium">Token savings (estimated)</h3>
-          <div className="flex items-center gap-1 rounded-lg border border-border bg-bg-subtle p-1">
-            {WINDOW_TABS.map((tab) => (
-              <button
-                key={tab.id}
-                onClick={() => setWindowId(tab.id)}
-                className={`px-3 py-1 rounded-md text-xs font-medium transition-colors ${
-                  windowId === tab.id
-                    ? "bg-primary text-white shadow-sm"
-                    : "text-text-muted hover:text-text hover:bg-bg-hover"
-                }`}
-              >
-                {tab.label}
-              </button>
-            ))}
-          </div>
+          <SegmentedControl
+            options={WINDOW_TABS}
+            value={windowId}
+            onChange={setWindowId}
+            size="sm"
+            className="w-full sm:w-auto max-w-full"
+            ariaLabel="PXPIPE time window"
+          />
         </div>
         <div className="grid grid-cols-2 md:grid-cols-4 gap-4 text-center">
           <div>

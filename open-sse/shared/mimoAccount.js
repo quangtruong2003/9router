@@ -301,7 +301,7 @@ export async function getMimoAccountCookie(providerSpecificData = null, proxyOpt
     const { cookie } = await getServiceCookie(providerSpecificData, proxyOptions);
     return cookie;
   } catch (e) {
-    console.log(`[mimoAccount] getMimoAccountCookie threw: ${e?.message || e} | ${String(e?.stack || "").split("\n").slice(1, 4).join(" <- ")}`);
+    console.log(`[mimoAccount] getMimoAccountCookie failed: ${e?.name || "Error"}`);
     return null;
   }
 }

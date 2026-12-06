@@ -10,7 +10,9 @@ import { OAUTH_PROVIDERS, APIKEY_PROVIDERS, FREE_PROVIDERS, FREE_TIER_PROVIDERS,
 import { getModelsByProviderId, getModelKind } from "@/shared/constants/models";
 import { getThinkingLevels } from "open-sse/providers/thinkingLevels.js";
 import { useCopyToClipboard } from "@/shared/hooks/useCopyToClipboard";
+import useSettingsStore from "@/store/settingsStore";
 import { useModelCaps } from "@/shared/hooks/useModelCaps";
+import { notify } from "@/store/notificationStore";
 import { translate } from "@/i18n/runtime";
 import { fetchSuggestedModels } from "@/shared/utils/providerModelsFetcher";
 import { applyQoderModelNames, getProviderCustomModelRows } from "@/shared/utils/providerCustomModels";
@@ -98,6 +100,10 @@ export default function ProviderDetailPage() {
   const stopOneByOneRef = useRef(false);
   const [importingQoderModels, setImportingQoderModels] = useState(false);
   const [importingClineModels, setImportingClineModels] = useState(false);
+  const [testingConnectionIds, setTestingConnectionIds] = useState(() => new Set());
+  const [clearingCooldownIds, setClearingCooldownIds] = useState(() => new Set());
+  const [modelSearch, setModelSearch] = useState("");
+  const [modelCapFilter, setModelCapFilter] = useState("all");
   const { copied, copy } = useCopyToClipboard();
 
   const AG_RISK_STORAGE_KEY = "ag_risk_confirmed";
@@ -316,16 +322,15 @@ export default function ProviderDetailPage() {
 
   const fetchConnections = useCallback(async () => {
     try {
-      const [connectionsRes, nodesRes, proxyPoolsRes, settingsRes] = await Promise.all([
+      const [connectionsRes, nodesRes, proxyPoolsRes, settingsData] = await Promise.all([
         fetch("/api/providers", { cache: "no-store" }),
         fetch("/api/provider-nodes", { cache: "no-store" }),
         fetch("/api/proxy-pools?isActive=true", { cache: "no-store" }),
-        fetch("/api/settings", { cache: "no-store" }),
+        useSettingsStore.getState().fetchSettings().then((d) => d || {}),
       ]);
       const connectionsData = await connectionsRes.json();
       const nodesData = await nodesRes.json();
       const proxyPoolsData = await proxyPoolsRes.json();
-      const settingsData = settingsRes.ok ? await settingsRes.json() : {};
       if (connectionsRes.ok) {
         const filtered = (connectionsData.connections || []).filter(c => c.provider === providerId);
         setConnections(filtered);
@@ -388,8 +393,7 @@ export default function ProviderDetailPage() {
 
   const saveProviderStrategy = async (strategy, stickyLimit) => {
     try {
-      const settingsRes = await fetch("/api/settings", { cache: "no-store" });
-      const settingsData = settingsRes.ok ? await settingsRes.json() : {};
+      const settingsData = (await useSettingsStore.getState().fetchSettings({ force: true })) || {};
       const current = settingsData.providerStrategies || {};
 
       // Build override: null strategy means remove override, use global
@@ -406,11 +410,7 @@ export default function ProviderDetailPage() {
         updated[providerId] = override;
       }
 
-      await fetch("/api/settings", {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ providerStrategies: updated }),
-      });
+      await useSettingsStore.getState().patchSettings({ providerStrategies: updated });
     } catch (error) {
       console.log("Error saving provider strategy:", error);
     }
@@ -431,8 +431,7 @@ export default function ProviderDetailPage() {
 
   const saveThinkingConfig = async (mode) => {
     try {
-      const settingsRes = await fetch("/api/settings", { cache: "no-store" });
-      const settingsData = settingsRes.ok ? await settingsRes.json() : {};
+      const settingsData = (await useSettingsStore.getState().fetchSettings({ force: true })) || {};
       const current = settingsData.providerThinking || {};
       const updated = { ...current };
       if (!mode || mode === "auto") {
@@ -440,11 +439,7 @@ export default function ProviderDetailPage() {
       } else {
         updated[providerId] = { mode };
       }
-      await fetch("/api/settings", {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ providerThinking: updated }),
-      });
+      await useSettingsStore.getState().patchSettings({ providerThinking: updated });
     } catch (error) {
       console.log("Error saving thinking config:", error);
     }
@@ -461,11 +456,7 @@ export default function ProviderDetailPage() {
 
     setAutoPing(next);
     try {
-      await fetch("/api/settings", {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ [autoPingSettingsKey]: next }),
-      });
+      await useSettingsStore.getState().patchSettings({ [autoPingSettingsKey]: next });
     } catch (error) {
       console.log("Error saving auto-ping config:", error);
     }
@@ -549,7 +540,7 @@ export default function ProviderDetailPage() {
         await fetchAliases();
       } else {
         const data = await res.json();
-        alert(data.error || "Failed to set alias");
+        notify.error(data.error || "Failed to set alias");
       }
     } catch (error) {
       console.log("Error setting alias:", error);
@@ -583,7 +574,7 @@ export default function ProviderDetailPage() {
         if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent("customModelChanged"));
       } else {
         const data = await res.json();
-        alert(data.error || "Failed to add custom model");
+        notify.error(data.error || "Failed to add custom model");
       }
     } catch (error) {
       console.log("Error adding custom model:", error);
@@ -608,7 +599,7 @@ export default function ProviderDetailPage() {
     if (importingQoderModels) return;
     const activeConnection = connections.find((conn) => conn.isActive !== false);
     if (!activeConnection) {
-      alert(translate("Please add an active Qoder connection first"));
+      notify.warning(translate("Please add an active Qoder connection first"));
       return;
     }
 
@@ -617,12 +608,12 @@ export default function ProviderDetailPage() {
       const res = await fetch(`/api/providers/${activeConnection.id}/models`);
       const data = await res.json();
       if (!res.ok) {
-        alert(data.error || translate("Failed to fetch models"));
+        notify.error(data.error || translate("Failed to fetch models"));
         return;
       }
       const models = data.models || [];
       if (models.length === 0) {
-        alert(translate("No models returned"));
+        notify.info(translate("No models returned"));
         return;
       }
 
@@ -642,7 +633,7 @@ export default function ProviderDetailPage() {
         }
         await fetchCustomModels();
         window.dispatchEvent(new CustomEvent("customModelChanged"));
-        alert(translate("Successfully updated") + ` ${models.length} ` + translate("models"));
+        notify.success(translate("Successfully updated") + ` ${models.length} ` + translate("models"));
         return;
       }
 
@@ -666,13 +657,13 @@ export default function ProviderDetailPage() {
       }
       
       if (importedCount === 0) {
-        alert(translate("All models already exist, no new models added"));
+        notify.info(translate("All models already exist, no new models added"));
       } else {
-        alert(translate("Successfully added") + ` ${importedCount} ` + translate("models"));
+        notify.success(translate("Successfully added") + ` ${importedCount} ` + translate("models"));
       }
     } catch (error) {
       console.log("Error importing Qoder models:", error);
-      alert(translate("Error fetching models") + ": " + error.message);
+      notify.error(translate("Error fetching models") + ": " + error.message);
     } finally {
       setImportingQoderModels(false);
     }
@@ -683,7 +674,7 @@ export default function ProviderDetailPage() {
     if (importingClineModels) return;
     const activeConnection = connections.find((conn) => conn.isActive !== false);
     if (!activeConnection) {
-      alert(translate("Please add an active Cline connection first"));
+      notify.warning(translate("Please add an active Cline connection first"));
       return;
     }
     setImportingClineModels(true);
@@ -691,12 +682,12 @@ export default function ProviderDetailPage() {
       const res = await fetch(`/api/providers/${activeConnection.id}/models`);
       const data = await res.json();
       if (!res.ok) {
-        alert(data.error || translate("Failed to fetch models"));
+        notify.error(data.error || translate("Failed to fetch models"));
         return;
       }
       const models = data.models || [];
       if (models.length === 0) {
-        alert(translate("No models returned"));
+        notify.info(translate("No models returned"));
         return;
       }
       let importedCount = 0;
@@ -713,13 +704,13 @@ export default function ProviderDetailPage() {
         importedCount += 1;
       }
       if (importedCount === 0) {
-        alert(translate("All models already exist, no new models added"));
+        notify.info(translate("All models already exist, no new models added"));
       } else {
-        alert(translate("Successfully added") + ` ${importedCount} ` + translate("models"));
+        notify.success(translate("Successfully added") + ` ${importedCount} ` + translate("models"));
       }
     } catch (error) {
       console.log("Error importing Cline models:", error);
-      alert(translate("Error fetching models") + ": " + error.message);
+      notify.error(translate("Error fetching models") + ": " + error.message);
     } finally {
       setImportingClineModels(false);
     }
@@ -811,6 +802,77 @@ export default function ProviderDetailPage() {
     }
   };
 
+  const handleTestSingleConnection = async (connection) => {
+    if (!connection?.id || testingConnectionIds.has(connection.id)) return;
+    setTestingConnectionIds((prev) => new Set(prev).add(connection.id));
+    setOneByOneResults((prev) => ({
+      ...prev,
+      [connection.id]: { state: "testing", error: null },
+    }));
+    try {
+      const res = await fetch(`/api/providers/${connection.id}/test`, { method: "POST" });
+      const data = await res.json().catch(() => ({}));
+      const valid = !!data.valid;
+      setOneByOneResults((prev) => ({
+        ...prev,
+        [connection.id]: {
+          state: valid ? "success" : "failed",
+          error: valid ? null : (data.error || "Test failed"),
+        },
+      }));
+      const label = connection.name || connection.email || connection.id;
+      if (valid) {
+        notify.success(`Connection "${label}" is healthy${data.refreshed ? " (token refreshed)" : ""}`);
+      } else {
+        notify.error(`Connection "${label}" failed: ${data.error || "Unknown error"}`);
+      }
+      await fetchConnections();
+    } catch (error) {
+      setOneByOneResults((prev) => ({
+        ...prev,
+        [connection.id]: { state: "failed", error: error.message || "Test failed" },
+      }));
+      notify.error(error.message || "Connection test failed");
+    } finally {
+      setTestingConnectionIds((prev) => {
+        const next = new Set(prev);
+        next.delete(connection.id);
+        return next;
+      });
+    }
+  };
+
+  const handleClearConnectionCooldown = async (connection) => {
+    if (!connection?.id || clearingCooldownIds.has(connection.id)) return;
+    setClearingCooldownIds((prev) => new Set(prev).add(connection.id));
+    try {
+      const res = await fetch("/api/models/availability", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "clearCooldown",
+          provider: connection.provider || providerId,
+          model: "__all",
+          connectionId: connection.id,
+        }),
+      });
+      if (res.ok) {
+        notify.success(`Cooldown cleared for ${connection.name || connection.email || "connection"}`);
+        await fetchConnections();
+      } else {
+        notify.error("Failed to clear cooldown");
+      }
+    } catch {
+      notify.error("Failed to clear cooldown");
+    } finally {
+      setClearingCooldownIds((prev) => {
+        const next = new Set(prev);
+        next.delete(connection.id);
+        return next;
+      });
+    }
+  };
+
   const handleStopOneByOneTest = () => {
     if (!oneByOneRunning) return;
     stopOneByOneRef.current = true;
@@ -856,7 +918,8 @@ export default function ProviderDetailPage() {
         }
         setConnections(prev => prev.filter(c => !idsToDelete.includes(c.id)));
         setSelectedConnectionIds([]);
-        if (failed > 0) alert(`Deleted ${idsToDelete.length - failed} connection(s), ${failed} failed.`);
+        if (failed > 0) notify.warning(`Deleted ${idsToDelete.length - failed} connection(s), ${failed} failed.`);
+        else notify.success(`Deleted ${idsToDelete.length} connection${idsToDelete.length === 1 ? "" : "s"}`);
       }
     });
   };
@@ -1025,7 +1088,8 @@ export default function ProviderDetailPage() {
           failed += 1;
         }
       }
-      if (failed > 0) alert(`Updated with ${failed} failed request(s).`);
+      if (failed > 0) notify.warning(`Updated with ${failed} failed request(s).`);
+      else notify.success("Proxy updated");
       await fetchConnections();
       setShowBulkProxyModal(false);
     } finally {
@@ -1041,7 +1105,7 @@ export default function ProviderDetailPage() {
   const handleApplyOneToOne = () => {
     const activePools = proxyPools.filter((p) => p.isActive === true);
     if (activePools.length === 0) {
-      alert("No active proxy pools available.");
+      notify.warning("No active proxy pools available.");
       return;
     }
     const targets = connections.map((c, i) => ({
@@ -1108,6 +1172,10 @@ export default function ProviderDetailPage() {
                   setShowEditModal(true);
                 }}
                 onDelete={() => handleDelete(conn.id)}
+                onTest={() => handleTestSingleConnection(conn)}
+                isTesting={testingConnectionIds.has(conn.id)}
+                onClearCooldown={() => handleClearConnectionCooldown(conn)}
+                clearingCooldown={clearingCooldownIds.has(conn.id)}
                 oneByOneStatus={oneByOneResults[conn.id] || null}
               />
             </div>
@@ -1223,10 +1291,88 @@ export default function ProviderDetailPage() {
       type: "llm",
     });
 
+    const totalVisibleBeforeFilter = customModelRows.length + displayModels.length;
+    const normalizedModelSearch = modelSearch.trim().toLowerCase();
+    const matchesModelFilter = (id, name, caps) => {
+      if (normalizedModelSearch) {
+        const hay = `${id || ""} ${name || ""} ${providerDisplayAlias}/${id || ""}`.toLowerCase();
+        if (!hay.includes(normalizedModelSearch)) return false;
+      }
+      if (modelCapFilter !== "all") {
+        if (!caps || !caps[modelCapFilter]) return false;
+      }
+      return true;
+    };
+
+    const filteredCustomRows = customModelRows.filter((model) =>
+      matchesModelFilter(model.id, model.name, getCaps(`${providerId}/${model.id}`)),
+    );
+    const filteredDisplayModels = displayModels.filter((model) =>
+      matchesModelFilter(model.id, model.name, getCaps(`${providerId}/${model.id}`)),
+    );
+    const hasModelFilter = !!normalizedModelSearch || modelCapFilter !== "all";
+    const showModelToolbar = totalVisibleBeforeFilter > 6 || hasModelFilter;
+
     return (
-      <div className="flex flex-wrap gap-3">
+      <div className="flex flex-col gap-3">
+        {showModelToolbar && (
+          <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
+            <div className="relative w-full sm:w-64">
+              <span className="material-symbols-outlined pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-[16px] text-text-muted">
+                search
+              </span>
+              <input
+                type="text"
+                value={modelSearch}
+                onChange={(e) => setModelSearch(e.target.value)}
+                placeholder="Filter models..."
+                aria-label="Filter available models"
+                className="h-8 w-full rounded-lg border border-border bg-surface pl-8 pr-7 text-xs text-text-main placeholder:text-text-muted/70 focus:border-primary focus:outline-none"
+              />
+              {modelSearch && (
+                <button
+                  type="button"
+                  onClick={() => setModelSearch("")}
+                  aria-label="Clear model filter"
+                  className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded p-0.5 text-text-muted hover:text-text-main"
+                >
+                  <span className="material-symbols-outlined text-[14px]">close</span>
+                </button>
+              )}
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {[
+                { id: "all", label: "All", icon: null },
+                { id: "vision", label: "Vision", icon: "visibility" },
+                { id: "reasoning", label: "Reasoning", icon: "psychology" },
+                { id: "search", label: "Search", icon: "travel_explore" },
+              ].map((cap) => (
+                <button
+                  key={cap.id}
+                  type="button"
+                  onClick={() => setModelCapFilter(cap.id)}
+                  className={`inline-flex h-7 items-center gap-1 rounded-md border px-2 text-[11px] font-medium transition-colors ${
+                    modelCapFilter === cap.id
+                      ? "border-primary/40 bg-primary/12 text-primary"
+                      : "border-border bg-surface text-text-muted hover:text-text-main"
+                  }`}
+                >
+                  {cap.icon && <span aria-hidden="true" className="material-symbols-outlined text-[13px]">{cap.icon}</span>}
+                  <span>{cap.label}</span>
+                </button>
+              ))}
+              {hasModelFilter && (
+                <span className="ml-1 text-[11px] text-text-muted">
+                  {filteredCustomRows.length + filteredDisplayModels.length} / {totalVisibleBeforeFilter}
+                </span>
+              )}
+            </div>
+          </div>
+        )}
+
+        <div className="flex flex-wrap gap-3">
         {/* Custom models first */}
-        {customModelRows.map((model) => (
+        {filteredCustomRows.map((model) => (
           <ModelRow
             key={`${model.source}-${model.fullModel}`}
             model={{ id: model.id, name: model.name }}
@@ -1252,7 +1398,7 @@ export default function ProviderDetailPage() {
           />
         ))}
 
-        {displayModels.map((model) => {
+        {filteredDisplayModels.map((model) => {
           const fullModel = `${providerStorageAlias}/${model.id}`;
           const oldFormatModel = `${providerId}/${model.id}`;
           const existingAlias = Object.entries(modelAliases).find(
@@ -1278,6 +1424,23 @@ export default function ProviderDetailPage() {
             />
           );
         })}
+
+        {hasModelFilter && filteredCustomRows.length === 0 && filteredDisplayModels.length === 0 && (
+          <div className="w-full rounded-lg border border-dashed border-border py-6 text-center">
+            <p className="text-xs text-text-muted">No models match the current filter.</p>
+            <Button
+              size="xs"
+              variant="ghost"
+              className="mt-2"
+              onClick={() => {
+                setModelSearch("");
+                setModelCapFilter("all");
+              }}
+            >
+              Reset filter
+            </Button>
+          </div>
+        )}
 
         {/* Add model button — inline, same style as model chips */}
         <button
@@ -1368,6 +1531,7 @@ export default function ProviderDetailPage() {
             </div>
           </div>
         )}
+        </div>
       </div>
     );
   };
@@ -1442,7 +1606,7 @@ export default function ProviderDetailPage() {
           </div>
           <div className="min-w-0">
             <div className="flex items-center gap-3 flex-wrap">
-              <h1 className="truncate text-2xl font-semibold tracking-tight sm:text-3xl">{providerInfo.name}</h1>
+              <h2 className="truncate text-2xl font-semibold tracking-tight sm:text-3xl">{providerInfo.name}</h2>
               {(providerInfo.notice?.apiKeyUrl || providerInfo.notice?.signupUrl || providerInfo.website) && (
                 <a
                   href={providerInfo.notice?.apiKeyUrl || providerInfo.notice?.signupUrl || providerInfo.website}

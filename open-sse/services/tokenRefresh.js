@@ -90,7 +90,7 @@ export async function refreshVertexToken(saJson, log) {
 
   try {
     const { SignJWT, importPKCS8 } = await import("jose");
-    log?.debug?.("TOKEN_REFRESH", `Vertex minting token for ${saJson.client_email}`);
+    log?.debug?.("TOKEN_REFRESH", "Vertex minting service-account token");
     const privateKey = await importPKCS8(saJson.private_key.replace(/\\n/g, "\n"), "RS256");
     const now = Math.floor(Date.now() / 1000);
 
@@ -112,8 +112,8 @@ export async function refreshVertexToken(saJson, log) {
     });
 
     if (!res.ok) {
-      const err = await res.text();
-      log?.error?.("TOKEN_REFRESH", `Vertex token mint failed: ${err}`);
+      await res.text();
+      log?.error?.("TOKEN_REFRESH", "Vertex token mint failed", { status: res.status });
       return null;
     }
 
@@ -121,11 +121,11 @@ export async function refreshVertexToken(saJson, log) {
     const expiresAt = Date.now() + (expires_in ?? 3600) * 1000;
 
     vertexTokenCache.set(cacheKey, { token: access_token, expiresAt });
-    log?.info?.("TOKEN_REFRESH", `Vertex token minted for ${saJson.client_email}`);
+    log?.info?.("TOKEN_REFRESH", "Vertex service-account token minted");
 
     return { accessToken: access_token, expiresAt };
   } catch (error) {
-    log?.error?.("TOKEN_REFRESH", `Vertex token error: ${error.message}`);
+    log?.error?.("TOKEN_REFRESH", "Vertex token error", { error: error?.name || "Error" });
     return null;
   }
 }
@@ -275,7 +275,7 @@ export async function refreshWithRetry(refreshFn, maxRetries = 3, log = null) {
       const result = await refreshFn();
       if (result) return result;
     } catch (error) {
-      log?.warn?.("TOKEN_REFRESH", `Attempt ${attempt + 1}/${maxRetries} failed: ${error.message}`);
+      log?.warn?.("TOKEN_REFRESH", `Attempt ${attempt + 1}/${maxRetries} failed`, { error: error?.name || "Error" });
     }
   }
 

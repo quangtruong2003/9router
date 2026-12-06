@@ -65,8 +65,8 @@ export async function POST(request) {
       },
     });
   } catch (error) {
-    console.log("Cursor import token error:", error);
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    console.error("Cursor token import failed:", error?.name || "Error");
+    return NextResponse.json({ error: "Token import failed" }, { status: 500 });
   }
 }
 

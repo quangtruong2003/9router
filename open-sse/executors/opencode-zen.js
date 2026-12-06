@@ -289,7 +289,7 @@ export class OpenCodeZenExecutor extends DefaultExecutor {
           method: options.method,
           headers: options.headers,
           body: options.body,
-        }, { signal: options.signal, proxy }),
+        }, { signal: options.signal, proxyUrl: proxy }),
       };
     };
     const result = await super.execute(build());

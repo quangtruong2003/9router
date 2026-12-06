@@ -9,7 +9,7 @@ export default function SecurityWarning({ message, action }) {
       {action && (
         <a
           href={action.href}
-          className="text-xs font-medium underline shrink-0 hover:opacity-80"
+          className="inline-flex min-h-[44px] sm:min-h-0 items-center text-xs font-medium underline shrink-0 hover:opacity-80"
           onClick={action.href.startsWith("#") ? (e) => {
             e.preventDefault();
             document.getElementById(action.href.slice(1))?.scrollIntoView({ behavior: "smooth" });

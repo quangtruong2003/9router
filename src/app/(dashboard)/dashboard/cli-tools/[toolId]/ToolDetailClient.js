@@ -5,6 +5,7 @@ import Link from "next/link";
 import { CardSkeleton } from "@/shared/components";
 import { CLI_TOOLS } from "@/shared/constants/cliTools";
 import { getModelsByProviderId, PROVIDER_ID_TO_ALIAS } from "@/shared/constants/models";
+import useSettingsStore from "@/store/settingsStore";
 import {
   ClaudeToolCard, CodexToolCard, DroidToolCard, OpenClawToolCard,
   HermesToolCard, DefaultToolCard, OpenCodeToolCard, CoworkToolCard,
@@ -25,25 +26,26 @@ export default function ToolDetailClient({ toolId, machineId }) {
   const [tailscaleEnabled, setTailscaleEnabled] = useState(false);
   const [tailscaleUrl, setTailscaleUrl] = useState("");
   const [apiKeys, setApiKeys] = useState([]);
+  const [claudeInitialStatus, setClaudeInitialStatus] = useState(null);
 
   useEffect(() => {
     let mounted = true;
     (async () => {
       try {
-        const [provRes, settingsRes, tunnelRes, keysRes] = await Promise.all([
+        const [provRes, settingsData, tunnelRes, keysRes, claudeRes] = await Promise.all([
           fetch("/api/providers"),
-          fetch("/api/settings"),
+          useSettingsStore.getState().fetchSettings(),
           fetch("/api/tunnel/status"),
           fetch("/api/keys"),
+          toolId === "claude" ? fetch("/api/cli-tools/claude-settings").catch(() => null) : Promise.resolve(null),
         ]);
         if (!mounted) return;
         if (provRes.ok) {
           const data = await provRes.json();
           setConnections(data.connections || []);
         }
-        if (settingsRes.ok) {
-          const data = await settingsRes.json();
-          setCloudEnabled(data.cloudEnabled || false);
+        if (settingsData) {
+          setCloudEnabled(settingsData.cloudEnabled || false);
         }
         if (tunnelRes.ok) {
           const data = await tunnelRes.json();
@@ -56,6 +58,10 @@ export default function ToolDetailClient({ toolId, machineId }) {
           const data = await keysRes.json();
           setApiKeys(data.keys || []);
         }
+        if (claudeRes?.ok) {
+          const data = await claudeRes.json().catch(() => null);
+          if (data) setClaudeInitialStatus(data);
+        }
       } catch (error) {
         console.log("Error loading tool data:", error);
       } finally {
@@ -63,7 +69,7 @@ export default function ToolDetailClient({ toolId, machineId }) {
       }
     })();
     return () => { mounted = false; };
-  }, []);
+  }, [toolId]);
 
   const getActiveProviders = () => connections.filter(c => c.isActive !== false);
 
@@ -143,7 +149,7 @@ export default function ToolDetailClient({ toolId, machineId }) {
 
     switch (toolId) {
       case "claude":
-        return <ClaudeToolCard {...commonProps} activeProviders={getActiveProviders()} modelMappings={modelMappings[toolId] || {}} onModelMappingChange={(a, t) => handleModelMappingChange(toolId, a, t)} hasActiveProviders={hasActiveProviders} cloudEnabled={cloudEnabled} />;
+        return <ClaudeToolCard {...commonProps} initialStatus={claudeInitialStatus} activeProviders={getActiveProviders()} modelMappings={modelMappings[toolId] || {}} onModelMappingChange={(a, t) => handleModelMappingChange(toolId, a, t)} hasActiveProviders={hasActiveProviders} cloudEnabled={cloudEnabled} />;
       case "codex":
         return <CodexToolCard {...commonProps} activeProviders={getActiveProviders()} cloudEnabled={cloudEnabled} />;
       case "opencode":
@@ -192,15 +198,10 @@ export default function ToolDetailClient({ toolId, machineId }) {
   }
 
   return (
-    <div className="mx-auto flex w-full max-w-5xl flex-col gap-4 px-1 sm:px-0">
-      <Link href="/dashboard/cli-tools" className="inline-flex items-center gap-1 text-sm text-text-muted hover:text-primary w-fit">
-        <span className="material-symbols-outlined text-[18px]">arrow_back</span>
-        Back to CLI Tools
-      </Link>
-      <div className="flex flex-col gap-1">
-        <h1 className="text-xl font-semibold text-text-main sm:text-2xl">{tool.name}</h1>
+    <div className="mx-auto flex w-full max-w-5xl flex-col gap-4 min-w-0">
+      {tool.description && (
         <p className="text-sm text-text-muted">{tool.description}</p>
-      </div>
+      )}
       {loading ? <CardSkeleton /> : renderToolCard()}
     </div>
   );

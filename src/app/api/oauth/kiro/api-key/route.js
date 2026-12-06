@@ -57,7 +57,7 @@ export async function POST(request) {
       },
     });
   } catch (error) {
-    console.log("Kiro API key import error:", error);
+    console.error("Kiro API key import failed:", error?.name || "Error");
     // Do not reflect upstream response body to the client (SSRF hardening)
     return NextResponse.json(
       { error: "API key validation failed" },

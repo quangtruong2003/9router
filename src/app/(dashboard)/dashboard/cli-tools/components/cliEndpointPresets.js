@@ -1,26 +1,40 @@
 import { UPDATER_CONFIG } from "@/shared/constants/config";
 
+const EMPTY_LIST = [];
+
 // Browser-local preset stores (endpoints, API keys) shared by every CLI tool card
 function createStore({ storageKey, changeEvent, itemField, normalize = (v) => v, defaultName = (v) => v }) {
+  let cachedRaw = null;
+  let cachedItems = EMPTY_LIST;
+
   const read = () => {
-    if (typeof window === "undefined") return [];
+    if (typeof window === "undefined") return EMPTY_LIST;
     try {
-      const raw = JSON.parse(window.localStorage.getItem(storageKey) || "[]");
-      if (!Array.isArray(raw)) return [];
-      return raw.filter((p) => p?.name && p?.[itemField]);
+      const rawStr = window.localStorage.getItem(storageKey) || "[]";
+      if (rawStr === cachedRaw) return cachedItems;
+      const raw = JSON.parse(rawStr);
+      cachedRaw = rawStr;
+      cachedItems = Array.isArray(raw) ? raw.filter((p) => p?.name && p?.[itemField]) : EMPTY_LIST;
+      return cachedItems;
     } catch {
-      return [];
+      return EMPTY_LIST;
     }
   };
 
+  const getServerSnapshot = () => EMPTY_LIST;
+
   const write = (items) => {
     if (typeof window === "undefined") return;
-    window.localStorage.setItem(storageKey, JSON.stringify(items));
+    const rawStr = JSON.stringify(items);
+    window.localStorage.setItem(storageKey, rawStr);
+    cachedRaw = rawStr;
+    cachedItems = Array.isArray(items) ? items.filter((p) => p?.name && p?.[itemField]) : EMPTY_LIST;
     window.dispatchEvent(new CustomEvent(changeEvent));
   };
 
   return {
     read,
+    getServerSnapshot,
     subscribe: (handler) => {
       if (typeof window === "undefined") return () => {};
       window.addEventListener(changeEvent, handler);
@@ -66,11 +80,13 @@ const apiKeys = createStore({
 });
 
 export const readPresets = endpoints.read;
+export const getServerPresetsSnapshot = endpoints.getServerSnapshot;
 export const subscribePresets = endpoints.subscribe;
 export const upsertPreset = endpoints.upsert;
 export const deletePreset = endpoints.remove;
 
 export const readKeyPresets = apiKeys.read;
+export const getServerKeyPresetsSnapshot = apiKeys.getServerSnapshot;
 export const subscribeKeyPresets = apiKeys.subscribe;
 export const upsertKeyPreset = apiKeys.upsert;
 export const deleteKeyPreset = apiKeys.remove;

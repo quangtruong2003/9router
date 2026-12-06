@@ -1,8 +1,8 @@
 "use client";
 
-import { useState, useEffect, useRef, useCallback } from "react";
+import { useState, useEffect, useRef, useCallback, useSyncExternalStore } from "react";
 import PropTypes from "prop-types";
-import { Card, Button, Input, Modal, CardSkeleton, Toggle, ConfirmModal } from "@/shared/components";
+import { Card, Button, Input, Modal, EndpointSkeleton, Toggle, ConfirmModal } from "@/shared/components";
 import { useCopyToClipboard } from "@/shared/hooks/useCopyToClipboard";
 import {
   TUNNEL_BENEFITS,
@@ -14,30 +14,39 @@ import {
 } from "./endpointConstants";
 import { clientPingUrl, clientPingAny } from "./endpointPing";
 import useSettingsStore from "@/store/settingsStore";
+import { getCachedPageData, setCachedPageData } from "@/store/pageDataCache";
+import { notify } from "@/store/notificationStore";
 import EndpointRow from "./components/EndpointRow";
 import StatusAlert from "./components/StatusAlert";
 import Tooltip from "./components/Tooltip";
 import SecurityWarning from "./components/SecurityWarning";
 import KeyAccessControls from "./components/KeyAccessControls";
+import QuickStartSnippets from "./components/QuickStartSnippets";
 export default function APIPageClient({ machineId }) {
-  const [keys, setKeys] = useState([]);
-  const [loading, setLoading] = useState(true);
+  const [initialCache] = useState(() => getCachedPageData("endpoint"));
+  const [initialSettings] = useState(() => useSettingsStore.getState().settings);
+  const [keys, setKeys] = useState(() => initialCache?.keys || []);
+  const [loading, setLoading] = useState(() => !initialCache);
   const [showAddModal, setShowAddModal] = useState(false);
   const [newKeyName, setNewKeyName] = useState("");
   const [createdKey, setCreatedKey] = useState(null);
   const [confirmState, setConfirmState] = useState(null);
+  const [editingKeyId, setEditingKeyId] = useState(null);
+  const [editingKeyName, setEditingKeyName] = useState("");
+  const [renamingKey, setRenamingKey] = useState(false);
+  const [healthPing, setHealthPing] = useState({ loading: false, ok: null, latencyMs: null, error: "" });
 
-  const [requireApiKey, setRequireApiKey] = useState(false);
-  const [requireLogin, setRequireLogin] = useState(true);
-  const [hasPassword, setHasPassword] = useState(true);
- const [tunnelDashboardAccess, setTunnelDashboardAccess] = useState(false);
+  const [requireApiKey, setRequireApiKey] = useState(() => initialSettings?.requireApiKey || false);
+  const [requireLogin, setRequireLogin] = useState(() => initialSettings ? initialSettings.requireLogin !== false : true);
+  const [hasPassword, setHasPassword] = useState(() => initialSettings ? (initialSettings.hasPassword || false) : true);
+  const [tunnelDashboardAccess, setTunnelDashboardAccess] = useState(() => initialSettings?.tunnelDashboardAccess || false);
 
- // Cloudflare Tunnel state
-  const [tunnelChecking, setTunnelChecking] = useState(true);
-  const [tunnelEnabled, setTunnelEnabled] = useState(false);
-  const [tunnelReachable, setTunnelReachable] = useState(false);
-  const [tunnelUrl, setTunnelUrl] = useState("");
-  const [tunnelPublicUrl, setTunnelPublicUrl] = useState("");
+  // Cloudflare Tunnel state
+  const [tunnelChecking, setTunnelChecking] = useState(() => !initialCache);
+  const [tunnelEnabled, setTunnelEnabled] = useState(() => initialCache?.tunnelEnabled || false);
+  const [tunnelReachable, setTunnelReachable] = useState(() => initialCache?.tunnelReachable || false);
+  const [tunnelUrl, setTunnelUrl] = useState(() => initialCache?.tunnelUrl || "");
+  const [tunnelPublicUrl, setTunnelPublicUrl] = useState(() => initialCache?.tunnelPublicUrl || "");
   const [tunnelLoading, setTunnelLoading] = useState(false);
   const [tunnelProgress, setTunnelProgress] = useState("");
   const [tunnelStatus, setTunnelStatus] = useState(null);
@@ -45,9 +54,9 @@ export default function APIPageClient({ machineId }) {
   const [showDisableTunnelModal, setShowDisableTunnelModal] = useState(false);
 
   // Tailscale state
-  const [tsEnabled, setTsEnabled] = useState(false);
-  const [tsReachable, setTsReachable] = useState(false);
-  const [tsUrl, setTsUrl] = useState("");
+  const [tsEnabled, setTsEnabled] = useState(() => initialCache?.tsEnabled || false);
+  const [tsReachable, setTsReachable] = useState(() => initialCache?.tsReachable || false);
+  const [tsUrl, setTsUrl] = useState(() => initialCache?.tsUrl || "");
   const [tsLoading, setTsLoading] = useState(false);
   const [tsProgress, setTsProgress] = useState("");
   const [tsStatus, setTsStatus] = useState(null);
@@ -67,24 +76,24 @@ export default function APIPageClient({ machineId }) {
   const tunnelMissRef = useRef(0);
   const tsMissRef = useRef(0);
   // Browser-side reachable cache (independent of backend DNS quirks)
-  const tunnelClientReachableRef = useRef(false);
-  const tsClientReachableRef = useRef(false);
+  const tunnelClientReachableRef = useRef(Boolean(initialCache?.tunnelReachable));
+  const tsClientReachableRef = useRef(Boolean(initialCache?.tsReachable));
   // Track whether reachable=true was ever observed in this session.
   // Distinguishes "Checking..." (initial cold cache) from "Reconnecting..." (lost connection).
-  const tunnelEverReachableRef = useRef(false);
-  const tsEverReachableRef = useRef(false);
-  const [tunnelEverReachable, setTunnelEverReachable] = useState(false);
-  const [tsEverReachable, setTsEverReachable] = useState(false);
+  const tunnelEverReachableRef = useRef(Boolean(initialCache?.tunnelReachable));
+  const tsEverReachableRef = useRef(Boolean(initialCache?.tsReachable));
+  const [tunnelEverReachable, setTunnelEverReachable] = useState(() => Boolean(initialCache?.tunnelReachable));
+  const [tsEverReachable, setTsEverReachable] = useState(() => Boolean(initialCache?.tsReachable));
 
   // API key visibility toggle state
   const [visibleKeys, setVisibleKeys] = useState(new Set());
 
   // Client-side local/remote detection (UI hint only, not a security gate)
-  const [isRemoteHost, setIsRemoteHost] = useState(false);
-  useEffect(() => {
-    if (typeof window !== "undefined")
-      setIsRemoteHost(!["localhost", "127.0.0.1", "::1"].includes(window.location.hostname));
-  }, []);
+  const isRemoteHost = useSyncExternalStore(
+    () => () => {},
+    () => !["localhost", "127.0.0.1", "::1"].includes(window.location.hostname),
+    () => false,
+  );
 
   const { copied, copy } = useCopyToClipboard();
 
@@ -99,10 +108,132 @@ export default function APIPageClient({ machineId }) {
     if (tsLogRef.current) tsLogRef.current.scrollTop = tsLogRef.current.scrollHeight;
   }, [tsInstallLog]);
 
-  useEffect(() => {
-    fetchData();
-    loadSettings();
+  // Client-side reachable only (server no longer probes; watchdog handles backend health).
+  // Miss-debounce: only flip to false after N consecutive misses.
+  const updateReachable = useCallback((_unused, clientRef, missRef, setter, everRef, everSetter) => {
+    const reachable = clientRef.current;
+    if (reachable) {
+      missRef.current = 0;
+      setter(true);
+      if (!everRef.current) {
+        everRef.current = true;
+        everSetter(true);
+      }
+    } else {
+      missRef.current += 1;
+      if (missRef.current >= REACHABLE_MISS_THRESHOLD) setter(false);
+    }
   }, []);
+
+  // Trust user intent (settingsEnabled): UI stays "enabled" while watchdog restarts process
+  const syncTunnelStatus = useCallback(async () => {
+    try {
+      const statusRes = await fetch("/api/tunnel/status", { cache: "no-store" });
+      if (!statusRes.ok) return;
+      const data = await statusRes.json();
+      const tEnabled = data.tunnel?.settingsEnabled ?? data.tunnel?.enabled ?? false;
+      const tUrl = data.tunnel?.tunnelUrl || "";
+      setTunnelUrl(tUrl);
+      setTunnelPublicUrl(data.tunnel?.publicUrl || "");
+      setTunnelEnabled(tEnabled);
+      updateReachable(null, tunnelClientReachableRef, tunnelMissRef, setTunnelReachable, tunnelEverReachableRef, setTunnelEverReachable);
+
+      const tsEn = data.tailscale?.settingsEnabled ?? data.tailscale?.enabled ?? false;
+      const tsUrlVal = data.tailscale?.tunnelUrl || "";
+      setTsUrl(tsUrlVal);
+      setTsEnabled(tsEn);
+      updateReachable(null, tsClientReachableRef, tsMissRef, setTsReachable, tsEverReachableRef, setTsEverReachable);
+    } catch { /* ignore poll errors */ }
+  }, [updateReachable]);
+
+  const loadSettings = useCallback(async () => {
+    try {
+      const [settingsData, statusRes] = await Promise.all([
+        useSettingsStore.getState().fetchSettings(),
+        fetch("/api/tunnel/status", { cache: "no-store" })
+      ]);
+      if (settingsData) {
+        setRequireApiKey(settingsData.requireApiKey || false);
+        setRequireLogin(settingsData.requireLogin !== false);
+        setHasPassword(settingsData.hasPassword || false);
+        setTunnelDashboardAccess(settingsData.tunnelDashboardAccess || false);
+      }
+      if (statusRes.ok) {
+        const data = await statusRes.json();
+        const tEnabled = data.tunnel?.settingsEnabled ?? data.tunnel?.enabled ?? false;
+        const tUrl = data.tunnel?.tunnelUrl || "";
+        setTunnelUrl(tUrl);
+        setTunnelPublicUrl(data.tunnel?.publicUrl || "");
+        setTunnelEnabled(tEnabled);
+        updateReachable(null, tunnelClientReachableRef, tunnelMissRef, setTunnelReachable, tunnelEverReachableRef, setTunnelEverReachable);
+
+        const tsEn = data.tailscale?.settingsEnabled ?? data.tailscale?.enabled ?? false;
+        const tsUrlVal = data.tailscale?.tunnelUrl || "";
+        setTsUrl(tsUrlVal);
+        setTsEnabled(tsEn);
+        updateReachable(null, tsClientReachableRef, tsMissRef, setTsReachable, tsEverReachableRef, setTsEverReachable);
+        setCachedPageData("endpoint", {
+          ...(getCachedPageData("endpoint") || {}),
+          tunnelEnabled: tEnabled,
+          tunnelUrl: tUrl,
+          tunnelPublicUrl: data.tunnel?.publicUrl || "",
+          tunnelReachable: tunnelClientReachableRef.current,
+          tsEnabled: tsEn,
+          tsUrl: tsUrlVal,
+          tsReachable: tsClientReachableRef.current,
+        });
+      }
+    } catch (error) {
+      console.log("Error loading settings:", error);
+    } finally {
+      setTunnelChecking(false);
+    }
+  }, [updateReachable]);
+
+  const fetchData = useCallback(async () => {
+    try {
+      const fetchKeys = async () => {
+        const res = await fetch("/api/keys");
+        if (!res.ok) return [];
+        const data = await res.json();
+        return data.keys || [];
+      };
+
+      let existing = await fetchKeys();
+      // Auto-provision a default key for first-time users so the endpoint works out of the box.
+      if (existing.length === 0) {
+        try {
+          const createRes = await fetch("/api/keys", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ name: "Default Key" }),
+          });
+          if (createRes.ok) existing = await fetchKeys();
+        } catch { /* fall through to empty render */ }
+      }
+      setKeys(existing);
+      setCachedPageData("endpoint", {
+        ...(getCachedPageData("endpoint") || {}),
+        keys: existing,
+      });
+    } catch (error) {
+      console.log("Error fetching data:", error);
+    }
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    const init = async () => {
+      if (!active) return;
+      try {
+        await Promise.all([fetchData(), loadSettings()]);
+      } finally {
+        if (active) setLoading(false);
+      }
+    };
+    init();
+    return () => { active = false; };
+  }, [fetchData, loadSettings]);
 
   // Status poll: only while degraded (not yet reachable). Stop once healthy to avoid spam.
   // Visibility re-check: refresh once when tab becomes visible.
@@ -120,7 +251,7 @@ export default function APIPageClient({ machineId }) {
       clearInterval(timer);
       document.removeEventListener("visibilitychange", onVisible);
     };
-  }, [tunnelEnabled, tsEnabled, tunnelReachable, tsReachable]);
+  }, [tunnelEnabled, tsEnabled, tunnelReachable, tsReachable, syncTunnelStatus]);
 
   // Browser-side periodic ping: probes tunnel/tailscale URLs directly so UI stays
   // "reachable" even when backend DNS (1.1.1.1) hiccups on *.ts.net or *.trycloudflare.com.
@@ -155,79 +286,6 @@ export default function APIPageClient({ machineId }) {
     return () => clearInterval(id);
   }, [tunnelEnabled, tunnelUrl, tunnelPublicUrl, tsEnabled, tsUrl, tunnelReachable, tsReachable]);
 
-  // Client-side reachable only (server no longer probes; watchdog handles backend health).
-  // Miss-debounce: only flip to false after N consecutive misses.
-  const updateReachable = useCallback((_unused, clientRef, missRef, setter, everRef, everSetter) => {
-    const reachable = clientRef.current;
-    if (reachable) {
-      missRef.current = 0;
-      setter(true);
-      if (!everRef.current) {
-        everRef.current = true;
-        everSetter(true);
-      }
-    } else {
-      missRef.current += 1;
-      if (missRef.current >= REACHABLE_MISS_THRESHOLD) setter(false);
-    }
-  }, []);
-
-  // Trust user intent (settingsEnabled): UI stays "enabled" while watchdog restarts process
-  const syncTunnelStatus = async () => {
-    try {
-      const statusRes = await fetch("/api/tunnel/status", { cache: "no-store" });
-      if (!statusRes.ok) return;
-      const data = await statusRes.json();
-      const tEnabled = data.tunnel?.settingsEnabled ?? data.tunnel?.enabled ?? false;
-      const tUrl = data.tunnel?.tunnelUrl || "";
-      setTunnelUrl(tUrl);
-      setTunnelPublicUrl(data.tunnel?.publicUrl || "");
-      setTunnelEnabled(tEnabled);
-      updateReachable(null, tunnelClientReachableRef, tunnelMissRef, setTunnelReachable, tunnelEverReachableRef, setTunnelEverReachable);
-
-      const tsEn = data.tailscale?.settingsEnabled ?? data.tailscale?.enabled ?? false;
-      const tsUrlVal = data.tailscale?.tunnelUrl || "";
-      setTsUrl(tsUrlVal);
-      setTsEnabled(tsEn);
-      updateReachable(null, tsClientReachableRef, tsMissRef, setTsReachable, tsEverReachableRef, setTsEverReachable);
-    } catch { /* ignore poll errors */ }
-  };
-
-  const loadSettings = async () => {
-    setTunnelChecking(true);
-    try {
-      const [settingsData, statusRes] = await Promise.all([
-        useSettingsStore.getState().fetchSettings(),
-        fetch("/api/tunnel/status", { cache: "no-store" })
-      ]);
-      if (settingsData) {
-        setRequireApiKey(settingsData.requireApiKey || false);
-        setRequireLogin(settingsData.requireLogin !== false);
-        setHasPassword(settingsData.hasPassword || false);
-        setTunnelDashboardAccess(settingsData.tunnelDashboardAccess || false);
-      }
-      if (statusRes.ok) {
-        const data = await statusRes.json();
-        const tEnabled = data.tunnel?.settingsEnabled ?? data.tunnel?.enabled ?? false;
-        const tUrl = data.tunnel?.tunnelUrl || "";
-        setTunnelUrl(tUrl);
-        setTunnelPublicUrl(data.tunnel?.publicUrl || "");
-        setTunnelEnabled(tEnabled);
-        updateReachable(null, tunnelClientReachableRef, tunnelMissRef, setTunnelReachable, tunnelEverReachableRef, setTunnelEverReachable);
-
-        const tsEn = data.tailscale?.settingsEnabled ?? data.tailscale?.enabled ?? false;
-        const tsUrlVal = data.tailscale?.tunnelUrl || "";
-        setTsUrl(tsUrlVal);
-        setTsEnabled(tsEn);
-        updateReachable(null, tsClientReachableRef, tsMissRef, setTsReachable, tsEverReachableRef, setTsEverReachable);
-      }
-    } catch (error) {
-      console.log("Error loading settings:", error);
-    } finally {
-      setTunnelChecking(false);
-    }
-  };
-
   const handleTunnelDashboardAccess = async (value) => {
     try {
       const updated = await useSettingsStore.getState().patchSettings({ tunnelDashboardAccess: value });
@@ -243,35 +301,6 @@ export default function APIPageClient({ machineId }) {
       if (updated) setRequireApiKey(value);
     } catch (error) {
       console.log("Error updating requireApiKey:", error);
-    }
-  };
-
-  const fetchData = async () => {
-    try {
-      const fetchKeys = async () => {
-        const res = await fetch("/api/keys");
-        if (!res.ok) return [];
-        const data = await res.json();
-        return data.keys || [];
-      };
-
-      let existing = await fetchKeys();
-      // Auto-provision a default key for first-time users so the endpoint works out of the box.
-      if (existing.length === 0) {
-        try {
-          const createRes = await fetch("/api/keys", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ name: "Default Key" }),
-          });
-          if (createRes.ok) existing = await fetchKeys();
-        } catch { /* fall through to empty render */ }
-      }
-      setKeys(existing);
-    } catch (error) {
-      console.log("Error fetching data:", error);
-    } finally {
-      setLoading(false);
     }
   };
 
@@ -615,6 +644,23 @@ export default function APIPageClient({ machineId }) {
     }
   };
 
+  const handlePingHealth = async () => {
+    if (healthPing.loading) return;
+    setHealthPing({ loading: true, ok: null, latencyMs: null, error: "" });
+    const start = performance.now();
+    try {
+      const res = await fetch("/api/health", { cache: "no-store" });
+      const latencyMs = Math.max(1, Math.round(performance.now() - start));
+      if (res.ok) {
+        setHealthPing({ loading: false, ok: true, latencyMs, error: "" });
+      } else {
+        setHealthPing({ loading: false, ok: false, latencyMs, error: `HTTP ${res.status}` });
+      }
+    } catch (error) {
+      setHealthPing({ loading: false, ok: false, latencyMs: null, error: error.message || "Unreachable" });
+    }
+  };
+
   const handleCreateKey = async () => {
     if (!newKeyName.trim()) return;
 
@@ -622,7 +668,7 @@ export default function APIPageClient({ machineId }) {
       const res = await fetch("/api/keys", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name: newKeyName }),
+        body: JSON.stringify({ name: newKeyName.trim() }),
       });
       const data = await res.json();
 
@@ -631,9 +677,57 @@ export default function APIPageClient({ machineId }) {
         await fetchData();
         setNewKeyName("");
         setShowAddModal(false);
+        notify.success("API key created");
+      } else {
+        notify.error(data.error || "Failed to create API key");
       }
     } catch (error) {
       console.log("Error creating key:", error);
+      notify.error("Failed to create API key");
+    }
+  };
+
+  const startRenameKey = (key) => {
+    setEditingKeyId(key.id);
+    setEditingKeyName(key.name || "");
+  };
+
+  const cancelRenameKey = () => {
+    setEditingKeyId(null);
+    setEditingKeyName("");
+  };
+
+  const handleRenameKey = async (id) => {
+    const trimmed = editingKeyName.trim();
+    if (!trimmed) {
+      notify.warning("Key name cannot be empty");
+      return;
+    }
+    const existing = keys.find((k) => k.id === id);
+    if (existing && existing.name === trimmed) {
+      cancelRenameKey();
+      return;
+    }
+    setRenamingKey(true);
+    try {
+      const res = await fetch(`/api/keys/${id}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: trimmed }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.key) {
+        setKeys((prev) => prev.map((k) => (k.id === id ? { ...k, name: data.key.name } : k)));
+        cancelRenameKey();
+        notify.success("API key renamed");
+      } else {
+        notify.error(data.error || "Failed to rename API key");
+      }
+    } catch (error) {
+      console.log("Error renaming key:", error);
+      notify.error("Failed to rename API key");
+    } finally {
+      setRenamingKey(false);
     }
   };
 
@@ -646,15 +740,19 @@ export default function APIPageClient({ machineId }) {
         try {
           const res = await fetch(`/api/keys/${id}`, { method: "DELETE" });
           if (res.ok) {
-            setKeys(keys.filter((k) => k.id !== id));
+            setKeys((prev) => prev.filter((k) => k.id !== id));
             setVisibleKeys(prev => {
               const next = new Set(prev);
               next.delete(id);
               return next;
             });
+            notify.success("API key deleted");
+          } else {
+            notify.error("Failed to delete API key");
           }
         } catch (error) {
           console.log("Error deleting key:", error);
+          notify.error("Failed to delete API key");
         }
       }
     });
@@ -669,9 +767,13 @@ export default function APIPageClient({ machineId }) {
       });
       if (res.ok) {
         setKeys(prev => prev.map(k => k.id === id ? { ...k, isActive } : k));
+        notify.success(isActive ? "API key resumed" : "API key paused");
+      } else {
+        notify.error("Failed to update API key");
       }
     } catch (error) {
       console.log("Error toggling key:", error);
+      notify.error("Failed to update API key");
     }
   };
 
@@ -687,10 +789,11 @@ export default function APIPageClient({ machineId }) {
       if (res.ok && data.key) {
         setKeys(prev => prev.map(k => k.id === id ? { ...k, access: data.key.access } : k));
       } else {
-        console.log("Error updating key access:", data.error || res.status);
+        notify.error(data.error || "Failed to update key access");
       }
     } catch (error) {
       console.log("Error updating key access:", error);
+      notify.error("Failed to update key access");
     }
   };
 
@@ -708,34 +811,132 @@ export default function APIPageClient({ machineId }) {
     });
   };
 
-  const [baseUrl, setBaseUrl] = useState("/v1");
-
-  // Hydration fix: Only access window on client side
-  useEffect(() => {
-    if (typeof window !== "undefined") {
-      setBaseUrl(`${window.location.origin}/v1`);
-    }
-  }, []);
+  // Hydration-safe client origin resolution
+  const baseUrl = useSyncExternalStore(
+    () => () => {},
+    () => `${window.location.origin}/v1`,
+    () => "/v1",
+  );
 
   if (loading) {
-    return (
-      <div className="flex flex-col gap-8">
-        <CardSkeleton />
-        <CardSkeleton />
-      </div>
-    );
+    return <EndpointSkeleton />;
   }
 
   const currentEndpoint = baseUrl;
+  const availableEndpoints = [
+    { label: "Local", url: currentEndpoint },
+    ...(tunnelEnabled && tunnelReachable && (tunnelPublicUrl || tunnelUrl)
+      ? [{ label: "Cloudflare Tunnel", url: `${tunnelPublicUrl || tunnelUrl}/v1` }]
+      : []),
+    ...(tsEnabled && tsReachable && tsUrl
+      ? [{ label: "Tailscale", url: `${tsUrl}/v1` }]
+      : []),
+  ];
+  const activeKeyCount = keys.filter((k) => k.isActive !== false).length;
 
   return (
-    <div className="flex flex-col gap-8">
+    <div className="flex flex-col gap-5 min-w-0">
+      {/* Compact Workspace Summary Strip — 2-second scannable overview */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3">
+        <div className="rounded-[12px] border border-border-subtle bg-surface px-3.5 py-2.5 shadow-[var(--shadow-soft)] flex items-center justify-between gap-2 min-w-0">
+          <div className="min-w-0">
+            <p className="text-[11px] font-medium text-text-muted uppercase tracking-wide">Endpoints</p>
+            <p className="text-sm font-semibold text-text-main truncate mt-0.5">
+              {availableEndpoints.length} Active
+            </p>
+          </div>
+          <span aria-hidden="true" className="material-symbols-outlined text-[20px] text-primary/80 shrink-0">hub</span>
+        </div>
+
+        <button
+          type="button"
+          onClick={handlePingHealth}
+          disabled={healthPing.loading}
+          className="rounded-[12px] border border-border-subtle bg-surface px-3.5 py-2.5 shadow-[var(--shadow-soft)] flex items-center justify-between gap-2 min-w-0 text-left hover:border-primary/40 transition-colors duration-[140ms]"
+          title="Ping local endpoint health"
+        >
+          <div className="min-w-0">
+            <p className="text-[11px] font-medium text-text-muted uppercase tracking-wide">Gateway</p>
+            <p className={`text-sm font-semibold truncate mt-0.5 ${
+              healthPing.ok === true
+                ? "text-emerald-600 dark:text-emerald-400"
+                : healthPing.ok === false
+                  ? "text-red-500"
+                  : "text-text-main"
+            }`}>
+              {healthPing.loading
+                ? "Pinging…"
+                : healthPing.ok === true
+                  ? `Healthy · ${healthPing.latencyMs}ms`
+                  : healthPing.ok === false
+                    ? (healthPing.error || "Offline")
+                    : "Tap to ping"}
+            </p>
+          </div>
+          <span aria-hidden="true" className={`material-symbols-outlined text-[20px] shrink-0 ${
+            healthPing.loading ? "animate-spin text-primary" : healthPing.ok === true ? "text-emerald-500" : healthPing.ok === false ? "text-red-500" : "text-text-muted"
+          }`}>
+            {healthPing.loading ? "progress_activity" : "network_check"}
+          </span>
+        </button>
+
+        <div className="rounded-[12px] border border-border-subtle bg-surface px-3.5 py-2.5 shadow-[var(--shadow-soft)] flex items-center justify-between gap-2 min-w-0">
+          <div className="min-w-0">
+            <p className="text-[11px] font-medium text-text-muted uppercase tracking-wide">API Keys</p>
+            <p className="text-sm font-semibold text-text-main truncate mt-0.5 tabular-nums">
+              {activeKeyCount} / {keys.length} active
+            </p>
+          </div>
+          <span aria-hidden="true" className="material-symbols-outlined text-[20px] text-primary/80 shrink-0">vpn_key</span>
+        </div>
+
+        <div className="rounded-[12px] border border-border-subtle bg-surface px-3.5 py-2.5 shadow-[var(--shadow-soft)] flex items-center justify-between gap-2 min-w-0">
+          <div className="min-w-0">
+            <p className="text-[11px] font-medium text-text-muted uppercase tracking-wide">API Auth</p>
+            <p className={`text-sm font-semibold truncate mt-0.5 ${requireApiKey ? "text-emerald-600 dark:text-emerald-400" : "text-amber-600 dark:text-amber-400"}`}>
+              {requireApiKey ? "Key Required" : "Open Local"}
+            </p>
+          </div>
+          <span aria-hidden="true" className={`material-symbols-outlined text-[20px] shrink-0 ${requireApiKey ? "text-emerald-500" : "text-amber-500"}`}>
+            {requireApiKey ? "verified_user" : "lock_open"}
+          </span>
+        </div>
+      </div>
+
+      {/* Adaptive 2-Column Workspace on XL+ (Endpoints & Keys left, Sticky Quick Start right) */}
+      <div className="grid grid-cols-1 xl:grid-cols-[minmax(0,1.18fr)_minmax(360px,0.88fr)] gap-5 items-start min-w-0">
+      <div className="flex flex-col gap-5 min-w-0">
       {/* Endpoint Card */}
       <Card>
-        <h2 className="text-lg font-semibold mb-4 flex items-center gap-2">
-          <span className="material-symbols-outlined text-primary">api</span>
-          API Endpoint
-        </h2>
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
+          <h2 className="text-lg font-semibold flex items-center gap-2">
+            <span className="material-symbols-outlined text-primary">api</span>
+            API Endpoint
+          </h2>
+          <div className="flex items-center gap-2">
+            {healthPing.ok === true && (
+              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/12 px-2.5 py-0.5 text-xs font-medium text-emerald-600 dark:text-emerald-400">
+                <span className="size-1.5 rounded-full bg-emerald-500" />
+                Healthy · {healthPing.latencyMs}ms
+              </span>
+            )}
+            {healthPing.ok === false && (
+              <span className="inline-flex items-center gap-1 rounded-full bg-red-500/12 px-2.5 py-0.5 text-xs font-medium text-red-500">
+                <span className="size-1.5 rounded-full bg-red-500" />
+                {healthPing.error || "Offline"}
+              </span>
+            )}
+            <Button
+              size="xs"
+              variant="secondary"
+              icon="network_check"
+              loading={healthPing.loading}
+              onClick={handlePingHealth}
+            >
+              Ping
+            </Button>
+          </div>
+        </div>
 
         {/* Endpoint rows */}
         <div className="flex flex-col gap-2">
@@ -748,8 +949,8 @@ export default function APIPageClient({ machineId }) {
             onCopy={copy}
           />
           {/* Cloudflare Tunnel */}
-          <div className="flex items-center gap-2">
-            <span className={`text-xs font-mono px-1.5 py-0.5 rounded shrink-0 min-w-[88px] text-center ${
+          <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 min-w-0">
+            <span className={`text-xs font-mono px-2 py-1 rounded-md shrink-0 min-w-[88px] text-center font-medium ${
               tunnelEnabled ? "bg-primary/10 text-primary" : "bg-surface-2 text-text-muted"
             }`}>Tunnel</span>
             {tunnelEnabled && !tunnelLoading && tunnelReachable ? (
@@ -840,8 +1041,8 @@ export default function APIPageClient({ machineId }) {
             )}
           </div>
           {/* Tailscale */}
-          <div className="flex items-center gap-2">
-            <span className={`text-xs font-mono px-1.5 py-0.5 rounded shrink-0 min-w-[88px] text-center ${
+          <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 min-w-0">
+            <span className={`text-xs font-mono px-2 py-1 rounded-md shrink-0 min-w-[88px] text-center font-medium ${
               tsEnabled ? "bg-primary/10 text-primary" : "bg-surface-2 text-text-muted"
             }`}>Tailscale</span>
             {tsEnabled && !tsLoading && tsReachable ? (
@@ -1025,26 +1226,85 @@ export default function APIPageClient({ machineId }) {
                 className={`group flex items-start justify-between gap-3 py-3 border-b border-black/[0.03] dark:border-white/[0.03] last:border-b-0 ${key.isActive === false ? "opacity-60" : ""}`}
               >
                 <div className="flex-1 min-w-0">
-                  <p className="text-sm font-medium">{key.name}</p>
+                  {editingKeyId === key.id ? (
+                    <form
+                      className="flex items-center gap-1.5 max-w-sm"
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        handleRenameKey(key.id);
+                      }}
+                    >
+                      <input
+                        type="text"
+                        autoFocus
+                        value={editingKeyName}
+                        onChange={(e) => setEditingKeyName(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Escape") cancelRenameKey();
+                        }}
+                        disabled={renamingKey}
+                        maxLength={100}
+                        aria-label="Rename API key"
+                        className="h-7 flex-1 min-w-0 rounded-md border border-primary/50 bg-surface px-2 text-sm font-medium text-text-main focus:outline-none focus:ring-2 focus:ring-primary/25"
+                      />
+                      <button
+                        type="submit"
+                        disabled={renamingKey || !editingKeyName.trim()}
+                        className="rounded p-1 text-emerald-600 hover:bg-emerald-500/10 disabled:opacity-40"
+                        title="Save name"
+                        aria-label="Save key name"
+                      >
+                        <span className="material-symbols-outlined text-[16px]">check</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={cancelRenameKey}
+                        disabled={renamingKey}
+                        className="rounded p-1 text-text-muted hover:bg-surface-2 hover:text-text-main"
+                        title="Cancel"
+                        aria-label="Cancel rename"
+                      >
+                        <span className="material-symbols-outlined text-[16px]">close</span>
+                      </button>
+                    </form>
+                  ) : (
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <p className="text-sm font-medium truncate">{key.name}</p>
+                      <button
+                        type="button"
+                        onClick={() => startRenameKey(key)}
+                        className="flex size-11 sm:size-7 items-center justify-center rounded-lg text-text-muted hover-reveal hover:bg-surface-2 hover:text-primary transition-colors duration-[140ms]"
+                        title="Rename key"
+                        aria-label={`Rename ${key.name}`}
+                      >
+                        <span className="material-symbols-outlined text-[15px] sm:text-[14px]">edit</span>
+                      </button>
+                    </div>
+                  )}
                   <div className="flex items-center gap-2 mt-1 min-w-0 flex-wrap">
                     <code className="text-xs text-text-muted font-mono break-all min-w-0">
                       {visibleKeys.has(key.id) ? key.key : maskKey(key.key)}
                     </code>
                     <div className="flex items-center gap-1 shrink-0">
                       <button
+                        type="button"
                         onClick={() => toggleKeyVisibility(key.id)}
-                        className="p-1 hover:bg-black/5 dark:hover:bg-white/5 rounded text-text-muted hover:text-primary transition-all"
+                        className="flex size-11 sm:size-7 items-center justify-center hover:bg-surface-2 rounded-lg text-text-muted hover:text-primary transition-colors duration-[140ms]"
                         title={visibleKeys.has(key.id) ? "Hide key" : "Show key"}
+                        aria-label={visibleKeys.has(key.id) ? "Hide key" : "Show key"}
                       >
-                        <span className="material-symbols-outlined text-[14px]">
+                        <span className="material-symbols-outlined text-[17px] sm:text-[15px]">
                           {visibleKeys.has(key.id) ? "visibility_off" : "visibility"}
                         </span>
                       </button>
                       <button
+                        type="button"
                         onClick={() => copy(key.key, key.id)}
-                        className="p-1 hover:bg-black/5 dark:hover:bg-white/5 rounded text-text-muted hover:text-primary transition-all"
+                        className="flex size-11 sm:size-7 items-center justify-center hover:bg-surface-2 rounded-lg text-text-muted hover:text-primary transition-colors duration-[140ms]"
+                        title="Copy key"
+                        aria-label="Copy API key"
                       >
-                        <span className="material-symbols-outlined text-[14px]">
+                        <span className="material-symbols-outlined text-[17px] sm:text-[15px]">
                           {copied === key.id ? "check" : "content_copy"}
                         </span>
                       </button>
@@ -1090,8 +1350,10 @@ export default function APIPageClient({ machineId }) {
                     title={key.isActive ? "Pause key" : "Resume key"}
                   />
                   <button
+                    type="button"
                     onClick={() => handleDeleteKey(key.id)}
-                    className="p-2 hover:bg-red-500/10 rounded text-red-500 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-all"
+                    aria-label={`Delete ${key.name}`}
+                    className="flex size-11 sm:size-8 items-center justify-center hover:bg-red-500/10 rounded-lg text-red-500 hover-reveal transition-colors duration-[140ms]"
                   >
                     <span className="material-symbols-outlined text-[18px]">delete</span>
                   </button>
@@ -1102,6 +1364,14 @@ export default function APIPageClient({ machineId }) {
         )}
       </Card>
 
+      </div>
+
+      {/* Sticky Contextual Quick Start Pane on Desktop */}
+      <div className="min-w-0 xl:sticky xl:top-0">
+        <QuickStartSnippets endpoints={availableEndpoints} keys={keys} />
+      </div>
+      </div>
+
       {/* Add Key Modal */}
       <Modal
         isOpen={showAddModal}
@@ -1111,18 +1381,26 @@ export default function APIPageClient({ machineId }) {
           setNewKeyName("");
         }}
       >
-        <div className="flex flex-col gap-4">
+        <form
+          className="flex flex-col gap-4"
+          onSubmit={(e) => {
+            e.preventDefault();
+            handleCreateKey();
+          }}
+        >
           <Input
             label="Key Name"
             value={newKeyName}
             onChange={(e) => setNewKeyName(e.target.value)}
             placeholder="Production Key"
+            autoFocus
           />
           <div className="flex gap-2">
-            <Button onClick={handleCreateKey} fullWidth disabled={!newKeyName.trim()}>
+            <Button type="submit" fullWidth disabled={!newKeyName.trim()}>
               Create
             </Button>
             <Button
+              type="button"
               onClick={() => {
                 setShowAddModal(false);
                 setNewKeyName("");
@@ -1133,7 +1411,7 @@ export default function APIPageClient({ machineId }) {
               Cancel
             </Button>
           </div>
-        </div>
+        </form>
       </Modal>
 
       {/* Created Key Modal */}

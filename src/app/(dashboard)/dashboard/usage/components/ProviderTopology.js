@@ -36,7 +36,7 @@ function ProviderNode({ data }) {
   const [imgError, setImgError] = useState(false);
   return (
     <div
-      className="flex items-center gap-2.5 px-4 py-2.5 rounded-lg border-2 transition-all duration-300 bg-bg"
+      className="flex items-center gap-2.5 px-4 py-2.5 rounded-lg border-2 transition-[border-color,box-shadow,background-color] duration-[200ms] bg-bg"
       style={{
         borderColor: active ? color : "var(--color-border)",
         boxShadow: active ? `0 0 16px ${color}40` : "none",
@@ -258,6 +258,7 @@ TopologyEdge.propTypes = {
 
 const nodeTypes = { provider: ProviderNode, router: RouterNode };
 const edgeTypes = { topology: TopologyEdge };
+const FIT_OPTS = { padding: 0.2, duration: 200 };
 
 // Place N nodes evenly along an ellipse around the router center.
 function buildLayout(providers, activeSet, lastSet, errorSet) {
@@ -369,7 +370,20 @@ export default function ProviderTopology({ providers = [], activeRequests = [], 
 
   // Track firstSeen per active provider; drop provider if running too long (BE stuck)
   const firstSeenRef = useRef({});
-  const [tick, setTick] = useState(0);
+  const [staleProviders, setStaleProviders] = useState(() => new Set());
+  const [prevActiveKey, setPrevActiveKey] = useState(activeKey);
+
+  // Drop stale flags for providers that left rawActiveSet so re-activation starts fresh
+  if (activeKey !== prevActiveKey) {
+    setPrevActiveKey(activeKey);
+    let changed = false;
+    const next = new Set();
+    for (const p of staleProviders) {
+      if (rawActiveSet.has(p)) next.add(p);
+      else changed = true;
+    }
+    if (changed) setStaleProviders(next);
+  }
 
   useEffect(() => {
     const seen = firstSeenRef.current;
@@ -380,23 +394,37 @@ export default function ProviderTopology({ providers = [], activeRequests = [], 
     for (const p of Object.keys(seen)) {
       if (!rawActiveSet.has(p)) delete seen[p];
     }
-  }, [rawActiveSet]);
-
-  useEffect(() => {
     if (rawActiveSet.size === 0) return;
-    const id = setInterval(() => setTick((t) => t + 1), FE_ACTIVE_TICK_MS);
+
+    const id = setInterval(() => {
+      const currentNow = Date.now();
+      const nextExpired = new Set();
+      for (const p of rawActiveSet) {
+        const ts = seen[p];
+        if (ts && currentNow - ts >= FE_ACTIVE_TIMEOUT_MS) nextExpired.add(p);
+      }
+      setStaleProviders((prev) => {
+        if (prev.size === nextExpired.size) {
+          let same = true;
+          for (const p of nextExpired) {
+            if (!prev.has(p)) { same = false; break; }
+          }
+          if (same) return prev;
+        }
+        return nextExpired;
+      });
+    }, FE_ACTIVE_TICK_MS);
     return () => clearInterval(id);
   }, [rawActiveSet]);
 
   const activeSet = useMemo(() => {
-    const now = Date.now();
+    if (staleProviders.size === 0) return rawActiveSet;
     const filtered = new Set();
     for (const p of rawActiveSet) {
-      const ts = firstSeenRef.current[p];
-      if (!ts || now - ts < FE_ACTIVE_TIMEOUT_MS) filtered.add(p);
+      if (!staleProviders.has(p)) filtered.add(p);
     }
     return filtered;
-  }, [rawActiveSet, tick]);
+  }, [rawActiveSet, staleProviders]);
 
   const { nodes, edges } = useMemo(
     () => buildLayout(providers, activeSet, lastSet, errorSet),
@@ -411,10 +439,9 @@ export default function ProviderTopology({ providers = [], activeRequests = [], 
 
   const rfInstance = useRef(null);
   const containerRef = useRef(null);
-  const fitOpts = { padding: 0.2, duration: 200 };
   const onInit = useCallback((instance) => {
     rfInstance.current = instance;
-    setTimeout(() => instance.fitView(fitOpts), 50);
+    setTimeout(() => instance.fitView(FIT_OPTS), 50);
   }, []);
 
   // Re-fit on container resize
@@ -422,7 +449,7 @@ export default function ProviderTopology({ providers = [], activeRequests = [], 
     const el = containerRef.current;
     if (!el) return;
     const ro = new ResizeObserver(() => {
-      if (rfInstance.current) rfInstance.current.fitView(fitOpts);
+      if (rfInstance.current) rfInstance.current.fitView(FIT_OPTS);
     });
     ro.observe(el);
     return () => ro.disconnect();
@@ -431,7 +458,7 @@ export default function ProviderTopology({ providers = [], activeRequests = [], 
   // Re-fit when node count/layout changes
   useEffect(() => {
     if (rfInstance.current) {
-      const id = setTimeout(() => rfInstance.current.fitView(fitOpts), 50);
+      const id = setTimeout(() => rfInstance.current.fitView(FIT_OPTS), 50);
       return () => clearTimeout(id);
     }
   }, [nodes.length]);
@@ -450,7 +477,7 @@ export default function ProviderTopology({ providers = [], activeRequests = [], 
           nodeTypes={nodeTypes}
           edgeTypes={edgeTypes}
           fitView
-          fitViewOptions={fitOpts}
+          fitViewOptions={FIT_OPTS}
           minZoom={0.1}
           maxZoom={2}
           onInit={onInit}

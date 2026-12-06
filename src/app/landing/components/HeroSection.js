@@ -1,8 +1,11 @@
 "use client";
+import { useRouter } from "next/navigation";
 
 export default function HeroSection() {
+  const router = useRouter();
+
   return (
-    <section className="relative pt-32 pb-20 px-6 min-h-[90vh] flex flex-col items-center justify-center overflow-hidden">
+    <section className="relative pt-32 pb-20 px-6 min-h-[90dvh] flex flex-col items-center justify-center overflow-hidden">
       {/* Glow effect */}
       <div className="absolute top-0 left-1/2 -translate-x-1/2 w-[1000px] h-[500px] bg-[#f97815]/10 rounded-full blur-[120px] pointer-events-none"></div>
       
@@ -26,17 +29,21 @@ export default function HeroSection() {
 
         {/* CTA Buttons */}
         <div className="flex flex-wrap items-center justify-center gap-4 w-full">
-          <button className="h-12 px-8 rounded-lg bg-[#f97815] hover:bg-[#e0650a] text-[#181411] text-base font-bold transition-all shadow-[0_0_15px_rgba(249,120,21,0.4)] flex items-center gap-2">
-            <span className="material-symbols-outlined">rocket_launch</span>
+          <button
+            type="button"
+            onClick={() => router.push("/dashboard")}
+            className="h-12 px-8 rounded-lg bg-[#f97815] hover:bg-[#e0650a] text-[#181411] text-base font-bold transition-[background-color,box-shadow,transform] duration-[180ms] ease-[var(--ease-out-expo)] active:scale-[0.98] shadow-[0_0_15px_rgba(249,120,21,0.4)] flex items-center gap-2"
+          >
+            <span aria-hidden="true" className="material-symbols-outlined">rocket_launch</span>
             Get Started
           </button>
           <a 
             href="https://github.com/decolua/9router" 
             target="_blank" 
             rel="noopener noreferrer"
-            className="h-12 px-8 rounded-lg border border-[#3a2f27] bg-[#23180f] hover:bg-[#3a2f27] text-white text-base font-bold transition-all flex items-center gap-2"
+            className="h-12 px-8 rounded-lg border border-[#3a2f27] bg-[#23180f] hover:bg-[#3a2f27] text-white text-base font-bold transition-[background-color,border-color,transform] duration-[180ms] ease-[var(--ease-out-expo)] active:scale-[0.98] flex items-center gap-2"
           >
-            <span className="material-symbols-outlined">code</span>
+            <span aria-hidden="true" className="material-symbols-outlined">code</span>
             View on GitHub
           </a>
         </div>

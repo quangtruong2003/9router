@@ -259,6 +259,6 @@ export async function backfillCodexEmails() {
     }
   } catch (err) {
     codexBackfillDone = false;
-    console.log("backfillCodexEmails failed:", err?.message || err);
+    console.log("backfillCodexEmails failed:", err?.name || "Error");
   }
 }

@@ -1,9 +1,16 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState, useRef } from "react";
-import { Badge, Button, Card, CardSkeleton, Input, Modal, Toggle, ConfirmModal } from "@/shared/components";
-import { useNotificationStore } from "@/store/notificationStore";
+import { Badge, Button, Card, CardSkeleton, Input, Modal, Toggle, ConfirmModal, SegmentedControl } from "@/shared/components";
+import { useAnimatedPresence } from "@/shared/hooks/useAnimatedPresence";
+import { notify } from "@/store/notificationStore";
 import { filterProxyPools, getVisibleProxyPoolSelection, updateProxyPoolSelection } from "@/shared/utils/proxyPoolSelection";
+
+const POOL_STATUS_SEGMENTS = [
+  { value: "all", label: "All" },
+  { value: "enabled", label: "Enabled" },
+  { value: "disabled", label: "Disabled" },
+];
 
 function getStatusVariant(status) {
   if (status === "active") return "success";
@@ -38,6 +45,7 @@ export default function ProxyPoolsPage() {
   const [showDenoModal, setShowDenoModal] = useState(false);
   const [showNetlifyModal, setShowNetlifyModal] = useState(false);
   const [showRelayMenu, setShowRelayMenu] = useState(false);
+  const { mounted: relayMenuMounted, state: relayMenuState } = useAnimatedPresence(showRelayMenu, 115);
   const [editingProxyPool, setEditingProxyPool] = useState(null);
   const [formData, setFormData] = useState(normalizeFormData());
   const [batchImportText, setBatchImportText] = useState("");
@@ -57,22 +65,27 @@ export default function ProxyPoolsPage() {
   const [confirmState, setConfirmState] = useState(null);
   const relayMenuRef = useRef(null);
   const selectionAnchorRef = useRef(null);
-  const notify = useNotificationStore();
   const visiblePools = useMemo(() => filterProxyPools(proxyPools, statusFilter), [proxyPools, statusFilter]);
   const selectedIds = getVisibleProxyPoolSelection(visiblePools, selectedPoolIds);
   const visiblePoolsRef = useRef([]);
   useEffect(() => { visiblePoolsRef.current = visiblePools; }, [visiblePools]);
 
   useEffect(() => {
+    if (!showRelayMenu) return;
     const handleClickOutside = (e) => {
       if (relayMenuRef.current && !relayMenuRef.current.contains(e.target)) {
         setShowRelayMenu(false);
       }
     };
-    if (showRelayMenu) {
-      document.addEventListener("mousedown", handleClickOutside);
-    }
-    return () => document.removeEventListener("mousedown", handleClickOutside);
+    const handleKey = (e) => {
+      if (e.key === "Escape") setShowRelayMenu(false);
+    };
+    document.addEventListener("mousedown", handleClickOutside);
+    document.addEventListener("keydown", handleKey);
+    return () => {
+      document.removeEventListener("mousedown", handleClickOutside);
+      document.removeEventListener("keydown", handleKey);
+    };
   }, [showRelayMenu]);
 
   const fetchProxyPools = useCallback(async () => {
@@ -80,7 +93,9 @@ export default function ProxyPoolsPage() {
       const res = await fetch("/api/proxy-pools?includeUsage=true", { cache: "no-store" });
       const data = await res.json();
       if (res.ok) {
-        setProxyPools(data.proxyPools || []);
+        const pools = data.proxyPools || [];
+        setProxyPools(pools);
+        setSelectedIds((prev) => prev.filter((id) => pools.some((p) => p.id === id)));
       }
     } catch (error) {
       console.log("Error fetching proxy pools:", error);
@@ -90,8 +105,26 @@ export default function ProxyPoolsPage() {
   }, []);
 
   useEffect(() => {
-    fetchProxyPools();
-  }, [fetchProxyPools]);
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetch("/api/proxy-pools?includeUsage=true", { cache: "no-store" });
+        const data = await res.json();
+        if (!cancelled && res.ok) {
+          const pools = data.proxyPools || [];
+          setProxyPools(pools);
+          setSelectedIds((prev) => prev.filter((id) => pools.some((p) => p.id === id)));
+        }
+      } catch (error) {
+        console.log("Error fetching proxy pools:", error);
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const resetForm = () => {
     setEditingProxyPool(null);
@@ -238,16 +271,22 @@ export default function ProxyPoolsPage() {
     setBulkBusy(true);
     try {
       let ok = 0; let failed = 0;
-      for (const id of targets) {
-        try {
-          const res = await fetch(`/api/proxy-pools/${id}`, {
-            method: "PUT",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ isActive }),
-          });
-          if (res.ok) ok += 1; else failed += 1;
-        } catch { failed += 1; }
-      }
+      const queue = [...targets];
+      const worker = async () => {
+        while (queue.length > 0) {
+          const id = queue.shift();
+          if (!id) break;
+          try {
+            const res = await fetch(`/api/proxy-pools/${id}`, {
+              method: "PUT",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ isActive }),
+            });
+            if (res.ok) ok += 1; else failed += 1;
+          } catch { failed += 1; }
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(6, targets.length) }, worker));
       await fetchProxyPools();
       notify.success(`${isActive ? "Activated" : "Deactivated"} ${ok}${failed ? `, failed ${failed}` : ""}`);
     } finally {
@@ -267,14 +306,20 @@ export default function ProxyPoolsPage() {
         setBulkBusy(true);
         try {
           let ok = 0; let blocked = 0; let failed = 0;
-          for (const id of targets) {
-            try {
-              const res = await fetch(`/api/proxy-pools/${id}`, { method: "DELETE" });
-              if (res.ok) ok += 1;
-              else if (res.status === 409) blocked += 1;
-              else failed += 1;
-            } catch { failed += 1; }
-          }
+          const queue = [...targets];
+          const worker = async () => {
+            while (queue.length > 0) {
+              const id = queue.shift();
+              if (!id) break;
+              try {
+                const res = await fetch(`/api/proxy-pools/${id}`, { method: "DELETE" });
+                if (res.ok) ok += 1;
+                else if (res.status === 409) blocked += 1;
+                else failed += 1;
+              } catch { failed += 1; }
+            }
+          };
+          await Promise.all(Array.from({ length: Math.min(6, targets.length) }, worker));
           await fetchProxyPools();
           clearSelection();
           notify.success(`Deleted ${ok}${blocked ? `, ${blocked} bound` : ""}${failed ? `, ${failed} failed` : ""}`);
@@ -327,15 +372,21 @@ export default function ProxyPoolsPage() {
           setConfirmState(null);
           setBulkBusy(true);
           try {
-            for (const id of deadIds) {
-              try {
-                await fetch(`/api/proxy-pools/${id}`, {
-                  method: "PUT",
-                  headers: { "Content-Type": "application/json" },
-                  body: JSON.stringify({ isActive: false }),
-                });
-              } catch {}
-            }
+            const deadQueue = [...deadIds];
+            const disableWorker = async () => {
+              while (deadQueue.length > 0) {
+                const id = deadQueue.shift();
+                if (!id) break;
+                try {
+                  await fetch(`/api/proxy-pools/${id}`, {
+                    method: "PUT",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ isActive: false }),
+                  });
+                } catch {}
+              }
+            };
+            await Promise.all(Array.from({ length: Math.min(6, deadIds.length) }, disableWorker));
             await fetchProxyPools();
             notify.success(`Disabled ${deadIds.length} dead proxies`);
           } finally {
@@ -347,11 +398,6 @@ export default function ProxyPoolsPage() {
       notify.success(`Health check done. Alive: ${alive}, Dead: ${deadIds.length}`);
     }
   };
-
-  // Cleanup selectedIds when pools change
-  useEffect(() => {
-    setSelectedIds((prev) => prev.filter((id) => proxyPools.some((p) => p.id === id)));
-  }, [proxyPools]);
 
   const openBatchImportModal = () => {
     setBatchImportText("");
@@ -577,31 +623,41 @@ export default function ProxyPoolsPage() {
       let skipped = 0;
       let failed = 0;
 
+      const toCreate = [];
       for (const entry of parsedEntries) {
         const dedupeKey = `${entry.proxyUrl}|||`;
         if (existingKeys.has(dedupeKey)) {
           skipped += 1;
           continue;
         }
-
-        const res = await fetch("/api/proxy-pools", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            name: entry.name,
-            proxyUrl: entry.proxyUrl,
-            noProxy: "",
-            isActive: true,
-          }),
-        });
-
-        if (res.ok) {
-          created += 1;
-          existingKeys.add(dedupeKey);
-        } else {
-          failed += 1;
-        }
+        existingKeys.add(dedupeKey);
+        toCreate.push(entry);
       }
+
+      const createQueue = [...toCreate];
+      const importWorker = async () => {
+        while (createQueue.length > 0) {
+          const entry = createQueue.shift();
+          if (!entry) break;
+          try {
+            const res = await fetch("/api/proxy-pools", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                name: entry.name,
+                proxyUrl: entry.proxyUrl,
+                noProxy: "",
+                isActive: true,
+              }),
+            });
+            if (res.ok) created += 1;
+            else failed += 1;
+          } catch {
+            failed += 1;
+          }
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(6, toCreate.length) }, importWorker));
 
       await fetchProxyPools();
       setShowBatchImportModal(false);
@@ -629,10 +685,22 @@ export default function ProxyPoolsPage() {
   }
 
   return (
-    <div className="mx-auto flex w-full max-w-5xl flex-col gap-4 px-1 sm:gap-6 sm:px-0">
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-        <div className="min-w-0">
-          <h1 className="text-xl font-semibold sm:text-2xl">Proxy Pools</h1>
+    <div className="mx-auto flex w-full max-w-5xl flex-col gap-5 min-w-0">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex flex-wrap items-center gap-2 min-w-0">
+          <SegmentedControl
+            options={POOL_STATUS_SEGMENTS}
+            value={statusFilter}
+            onChange={(val) => {
+              if (bulkBusy || healthChecking) return;
+              setStatusFilter(val);
+              clearSelection();
+            }}
+            size="sm"
+            ariaLabel="Filter proxy pools by status"
+          />
+          <Badge variant="default">Total: {proxyPools.length}</Badge>
+          <Badge variant="success">Active: {activeCount}</Badge>
         </div>
 
         <div className="grid grid-cols-1 gap-2 sm:flex sm:items-center">
@@ -641,54 +709,73 @@ export default function ProxyPoolsPage() {
               size="sm"
               variant="secondary"
               icon="rocket_launch"
-              onClick={() => setShowRelayMenu(!showRelayMenu)}
+              onClick={() => setShowRelayMenu((v) => !v)}
+              aria-expanded={showRelayMenu}
+              aria-haspopup="menu"
+              className="w-full sm:w-auto"
             >
               Deploy Relay
-              <span className="material-symbols-outlined ml-1 text-[18px]">
-                {showRelayMenu ? "expand_less" : "expand_more"}
+              <span
+                aria-hidden="true"
+                className="material-symbols-outlined ml-1 text-[18px] transition-transform duration-[180ms] ease-[var(--ease-out-expo)]"
+                style={{ transform: showRelayMenu ? "rotate(180deg)" : "rotate(0deg)" }}
+              >
+                expand_more
               </span>
             </Button>
 
-            {showRelayMenu && (
-              <div className="absolute left-0 top-full z-50 mt-1 w-48 rounded-xl border border-black/10 bg-white p-1 shadow-xl dark:border-white/10 dark:bg-zinc-900 sm:left-auto sm:right-0">
+            {relayMenuMounted && (
+              <div
+                role="menu"
+                data-state={relayMenuState}
+                className={`motion-popover origin-top-left sm:origin-top-right absolute left-0 top-full z-50 mt-1.5 w-52 rounded-xl border border-border bg-surface p-1 shadow-[var(--shadow-elev)] sm:left-auto sm:right-0 ${!showRelayMenu ? "pointer-events-none" : ""}`}
+              >
                 <button
+                  type="button"
+                  role="menuitem"
                   onClick={() => {
                     openCloudflareModal();
                     setShowRelayMenu(false);
                   }}
-                  className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-sm text-text-main transition-colors hover:bg-black/5 dark:hover:bg-white/5"
+                  className="flex w-full min-h-[44px] sm:min-h-0 items-center gap-2 rounded-lg px-3 py-2 text-sm text-text-main transition-colors duration-[120ms] hover:bg-surface-2"
                 >
-                  <span className="material-symbols-outlined text-[20px] text-orange-500">cloud</span>
+                  <span aria-hidden="true" className="material-symbols-outlined text-[20px] text-orange-500">cloud</span>
                   Cloudflare Relay
                 </button>
                 <button
+                  type="button"
+                  role="menuitem"
                   onClick={() => {
                     openVercelModal();
                     setShowRelayMenu(false);
                   }}
-                  className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-sm text-text-main transition-colors hover:bg-black/5 dark:hover:bg-white/5"
+                  className="flex w-full min-h-[44px] sm:min-h-0 items-center gap-2 rounded-lg px-3 py-2 text-sm text-text-main transition-colors duration-[120ms] hover:bg-surface-2"
                 >
-                  <span className="material-symbols-outlined text-[20px] text-blue-500">cloud_upload</span>
+                  <span aria-hidden="true" className="material-symbols-outlined text-[20px] text-blue-500">cloud_upload</span>
                   Vercel Relay
                 </button>
                 <button
+                  type="button"
+                  role="menuitem"
                   onClick={() => {
                     openDenoModal();
                     setShowRelayMenu(false);
                   }}
-                  className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-sm text-text-main transition-colors hover:bg-black/5 dark:hover:bg-white/5"
+                  className="flex w-full min-h-[44px] sm:min-h-0 items-center gap-2 rounded-lg px-3 py-2 text-sm text-text-main transition-colors duration-[120ms] hover:bg-surface-2"
                 >
-                  <span className="material-symbols-outlined text-[20px] text-green-500">terminal</span>
+                  <span aria-hidden="true" className="material-symbols-outlined text-[20px] text-green-500">terminal</span>
                   Deno Relay
                 </button>
                 <button
+                  type="button"
+                  role="menuitem"
                   onClick={() => {
                     openNetlifyModal();
                     setShowRelayMenu(false);
                   }}
-                  className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-sm text-text-main transition-colors hover:bg-black/5 dark:hover:bg-white/5"
+                  className="flex w-full min-h-[44px] sm:min-h-0 items-center gap-2 rounded-lg px-3 py-2 text-sm text-text-main transition-colors duration-[120ms] hover:bg-surface-2"
                 >
-                  <span className="material-symbols-outlined text-[20px] text-teal-500">deployed_code</span>
+                  <span aria-hidden="true" className="material-symbols-outlined text-[20px] text-teal-500">deployed_code</span>
                   Netlify Relay
                 </button>
               </div>
@@ -703,23 +790,9 @@ export default function ProxyPoolsPage() {
       </div>
 
       <Card>
-        <div className="mb-4 flex flex-wrap items-center gap-2">
-          <label className="flex items-center gap-2 text-xs text-text-muted">
-            Status
-            <select
-              id="proxy-pool-status-filter"
-              value={statusFilter}
-              disabled={bulkBusy || healthChecking}
-              onChange={(event) => { setStatusFilter(event.target.value); clearSelection(); }}
-              className="rounded-lg border border-border bg-background px-2 py-1.5 text-sm text-text-main"
-            >
-              <option value="all">All</option>
-              <option value="enabled">Enabled</option>
-              <option value="disabled">Disabled</option>
-            </select>
-          </label>
-          {visiblePools.length > 0 && (
-            <label className="flex items-center gap-1.5 text-xs text-text-muted cursor-pointer">
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+          {visiblePools.length > 0 ? (
+            <label className="flex items-center gap-2 text-xs text-text-muted cursor-pointer min-h-[44px] sm:min-h-0">
               <input
                 type="checkbox"
                 checked={allSelected}
@@ -729,10 +802,8 @@ export default function ProxyPoolsPage() {
               />
               {allSelected ? "Unselect visible" : "Select all visible"}
             </label>
-          )}
-          <Badge variant="default">Total: {proxyPools.length}</Badge>
-          <Badge variant="success">Active: {activeCount}</Badge>
-          <span className="text-xs text-text-muted">Showing {visiblePools.length} · Shift+click to select a range</span>
+          ) : <div />}
+          <span className="text-xs text-text-muted tabular-nums">Showing {visiblePools.length} · Shift+click to select a range</span>
         </div>
 
         {(selectedIds.length > 0 || healthChecking) && (
@@ -783,7 +854,7 @@ export default function ProxyPoolsPage() {
         ) : (
           <div className="flex flex-col divide-y divide-black/[0.04] dark:divide-white/[0.05]">
             {visiblePools.map((pool) => (
-              <div key={pool.id} className="flex flex-col gap-3 py-3 sm:flex-row sm:items-center sm:justify-between">
+              <div key={pool.id} className="table-row-virtual flex flex-col gap-3 py-3 sm:flex-row sm:items-center sm:justify-between">
                 <div className="flex items-start gap-3 min-w-0 flex-1">
                   <input
                     type="checkbox"
@@ -837,31 +908,37 @@ export default function ProxyPoolsPage() {
                     title={pool.isActive ? "Disable" : "Enable"}
                   />
                   <button
+                    type="button"
                     onClick={() => handleTest(pool.id)}
-                    className="p-2 rounded hover:bg-black/5 dark:hover:bg-white/5 text-text-muted hover:text-primary"
+                    aria-label={`Test ${pool.name}`}
+                    className="flex size-11 sm:size-8 items-center justify-center rounded-lg hover:bg-surface-2 text-text-muted hover:text-primary transition-colors duration-[140ms]"
                     title="Test proxy"
                     disabled={testingId === pool.id}
                   >
                     <span
-                      className="material-symbols-outlined text-[18px]"
-                      style={testingId === pool.id ? { animation: "spin 1s linear infinite" } : undefined}
+                      aria-hidden="true"
+                      className={`material-symbols-outlined text-[18px]${testingId === pool.id ? " animate-spin" : ""}`}
                     >
                       {testingId === pool.id ? "progress_activity" : "science"}
                     </span>
                   </button>
                   <button
+                    type="button"
                     onClick={() => openEditModal(pool)}
-                    className="p-2 rounded hover:bg-black/5 dark:hover:bg-white/5 text-text-muted hover:text-primary"
+                    aria-label={`Edit ${pool.name}`}
+                    className="flex size-11 sm:size-8 items-center justify-center rounded-lg hover:bg-surface-2 text-text-muted hover:text-primary transition-colors duration-[140ms]"
                     title="Edit"
                   >
-                    <span className="material-symbols-outlined text-[18px]">edit</span>
+                    <span aria-hidden="true" className="material-symbols-outlined text-[18px]">edit</span>
                   </button>
                   <button
+                    type="button"
                     onClick={() => handleDelete(pool)}
-                    className="p-2 rounded hover:bg-red-500/10 text-red-500"
+                    aria-label={`Delete ${pool.name}`}
+                    className="flex size-11 sm:size-8 items-center justify-center rounded-lg hover:bg-red-500/10 text-red-500 transition-colors duration-[140ms]"
                     title="Delete"
                   >
-                    <span className="material-symbols-outlined text-[18px]">delete</span>
+                    <span aria-hidden="true" className="material-symbols-outlined text-[18px]">delete</span>
                   </button>
                 </div>
               </div>
@@ -882,7 +959,7 @@ export default function ProxyPoolsPage() {
               value={batchImportText}
               onChange={(e) => setBatchImportText(e.target.value)}
               placeholder={"http://user:pass@127.0.0.1:7897\n127.0.0.1:7897:user:pass"}
-              className="w-full min-h-[180px] py-2 px-3 text-sm text-text-main bg-white dark:bg-white/5 border border-black/10 dark:border-white/10 rounded-md focus:ring-1 focus:ring-primary/30 focus:border-primary/50 focus:outline-none transition-all"
+              className="w-full min-h-[180px] py-2 px-3 text-sm text-text-main bg-white dark:bg-white/5 border border-black/10 dark:border-white/10 rounded-md focus:ring-1 focus:ring-primary/30 focus:border-primary/50 focus:outline-none transition-[border-color,box-shadow] duration-[140ms]"
             />
             <p className="text-xs text-text-muted mt-1">
               Supported formats: protocol://user:pass@host:port, host:port:user:pass
@@ -987,7 +1064,7 @@ export default function ProxyPoolsPage() {
             value={cloudflareForm.apiToken}
             onChange={(e) => setCloudflareForm((prev) => ({ ...prev, apiToken: e.target.value }))}
             placeholder="your-cloudflare-api-token"
-            hint={<>Requires "Workers Scripts: Edit" permission. <a href="https://dash.cloudflare.com/profile/api-tokens" target="_blank" rel="noopener noreferrer" className="text-primary hover:underline">Get token →</a></>}
+            hint={<>Requires &quot;Workers Scripts: Edit&quot; permission. <a href="https://dash.cloudflare.com/profile/api-tokens" target="_blank" rel="noopener noreferrer" className="text-primary hover:underline">Get token →</a></>}
             type="password"
           />
           <Input

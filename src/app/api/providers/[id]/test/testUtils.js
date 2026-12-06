@@ -359,7 +359,7 @@ async function refreshOAuthToken(connection) {
 
     return null;
   } catch (err) {
-    console.log(`Error refreshing ${provider} token:`, err.message);
+    console.log(`Error refreshing ${provider} token:`, err?.name || "Error");
     return null;
   }
 }

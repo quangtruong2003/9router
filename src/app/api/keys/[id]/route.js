@@ -21,8 +21,11 @@ export async function GET(request, { params }) {
 export async function PUT(request, { params }) {
   try {
     const { id } = await params;
-    const body = await request.json();
-    const { isActive, access } = body;
+    const body = await request.json().catch(() => null);
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      return NextResponse.json({ error: "Invalid request body" }, { status: 400 });
+    }
+    const { name, isActive, access } = body;
 
     const existing = await getApiKeyById(id);
     if (!existing) {
@@ -30,6 +33,19 @@ export async function PUT(request, { params }) {
     }
 
     const updateData = {};
+    if (name !== undefined) {
+      if (typeof name !== "string") {
+        return NextResponse.json({ error: "Key name must be a string" }, { status: 400 });
+      }
+      const trimmedName = name.trim();
+      if (!trimmedName) {
+        return NextResponse.json({ error: "Key name cannot be empty" }, { status: 400 });
+      }
+      if (trimmedName.length > 100) {
+        return NextResponse.json({ error: "Key name must be 100 characters or fewer" }, { status: 400 });
+      }
+      updateData.name = trimmedName;
+    }
     if (isActive !== undefined) updateData.isActive = isActive;
     if (access !== undefined) {
       const checked = validateKeyAccessInput(access);

@@ -106,34 +106,37 @@ export default function UsageTable({
   renderSummaryCells,
   emptyMessage,
 }) {
-  const [expanded, setExpanded] = useState(new Set());
+  const [expanded, setExpanded] = useState(() => new Set());
 
-  // Load expanded state from localStorage
+  // Restore expanded state from localStorage after hydration without overwriting saved entries on mount
   useEffect(() => {
-    try {
-      const saved = localStorage.getItem(storageKey);
-      if (saved) setExpanded(new Set(JSON.parse(saved)));
-    } catch (e) {
-      console.error(`Failed to load ${storageKey}:`, e);
-    }
+    let cancelled = false;
+    queueMicrotask(() => {
+      if (cancelled) return;
+      try {
+        const saved = localStorage.getItem(storageKey);
+        if (saved) setExpanded(new Set(JSON.parse(saved)));
+      } catch (e) {
+        console.error(`Failed to load ${storageKey}:`, e);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
   }, [storageKey]);
-
-  // Save expanded state to localStorage
-  useEffect(() => {
-    try {
-      localStorage.setItem(storageKey, JSON.stringify([...expanded]));
-    } catch (e) {
-      console.error(`Failed to save ${storageKey}:`, e);
-    }
-  }, [expanded, storageKey]);
 
   const toggleGroup = useCallback((groupKey) => {
     setExpanded((prev) => {
       const next = new Set(prev);
       next.has(groupKey) ? next.delete(groupKey) : next.add(groupKey);
+      try {
+        localStorage.setItem(storageKey, JSON.stringify([...next]));
+      } catch (e) {
+        console.error(`Failed to save ${storageKey}:`, e);
+      }
       return next;
     });
-  }, []);
+  }, [storageKey]);
 
   const valueColumns = useMemo(() => {
     if (viewMode === "tokens") {
@@ -155,10 +158,12 @@ export default function UsageTable({
   const totalColSpan = columns.length + valueColumns.length;
 
   return (
-    <Card className="overflow-hidden">
-      <div className="p-4 border-b border-border bg-bg-subtle/50">
-        <h3 className="font-semibold">{title}</h3>
-      </div>
+    <Card padding="none" className="overflow-hidden">
+      {title ? (
+        <div className="p-4 border-b border-border bg-bg-subtle/50">
+          <h3 className="font-semibold">{title}</h3>
+        </div>
+      ) : null}
       <div className="overflow-x-auto">
         <table className="w-full text-sm text-left">
           <thead className="bg-bg-subtle/30 text-text-muted uppercase text-xs">
@@ -166,21 +171,35 @@ export default function UsageTable({
               {columns.map((col) => (
                 <th
                   key={col.field}
-                  className={`px-6 py-3 cursor-pointer hover:bg-bg-subtle/50 ${col.align === "right" ? "text-right" : ""}`}
-                  onClick={() => onToggleSort(tableType, col.field)}
+                  scope="col"
+                  aria-sort={sortBy === col.field ? (sortOrder === "asc" ? "ascending" : "descending") : "none"}
+                  className={`p-0 ${col.align === "right" ? "text-right" : "text-left"}`}
                 >
-                  {col.label}{" "}
-                  <SortIcon field={col.field} currentSort={sortBy} currentOrder={sortOrder} />
+                  <button
+                    type="button"
+                    onClick={() => onToggleSort(tableType, col.field)}
+                    className={`w-full min-h-[44px] sm:min-h-0 px-6 py-3 uppercase text-xs font-semibold hover:bg-bg-subtle/50 transition-colors inline-flex items-center whitespace-nowrap ${col.align === "right" ? "justify-end" : "justify-start"}`}
+                  >
+                    {col.label}{" "}
+                    <SortIcon field={col.field} currentSort={sortBy} currentOrder={sortOrder} />
+                  </button>
                 </th>
               ))}
               {valueColumns.map((col) => (
                 <th
                   key={col.field}
-                  className="px-6 py-3 text-right cursor-pointer hover:bg-bg-subtle/50"
-                  onClick={() => onToggleSort(tableType, col.field)}
+                  scope="col"
+                  aria-sort={sortBy === col.field ? (sortOrder === "asc" ? "ascending" : "descending") : "none"}
+                  className="p-0 text-right"
                 >
-                  {col.label}{" "}
-                  <SortIcon field={col.field} currentSort={sortBy} currentOrder={sortOrder} />
+                  <button
+                    type="button"
+                    onClick={() => onToggleSort(tableType, col.field)}
+                    className="w-full min-h-[44px] sm:min-h-0 px-6 py-3 uppercase text-xs font-semibold hover:bg-bg-subtle/50 transition-colors inline-flex items-center justify-end whitespace-nowrap"
+                  >
+                    {col.label}{" "}
+                    <SortIcon field={col.field} currentSort={sortBy} currentOrder={sortOrder} />
+                  </button>
                 </th>
               ))}
             </tr>
@@ -190,7 +209,7 @@ export default function UsageTable({
               <Fragment key={group.groupKey}>
                 {/* Group summary row */}
                 <tr
-                  className="group-summary cursor-pointer hover:bg-bg-subtle/50 transition-colors"
+                  className="table-row-virtual group-summary cursor-pointer hover:bg-bg-subtle/50 transition-colors"
                   onClick={() => toggleGroup(group.groupKey)}
                 >
                   <td className="px-6 py-3">
@@ -210,7 +229,7 @@ export default function UsageTable({
                 {expanded.has(group.groupKey) && group.items.map((item) => (
                   <tr
                     key={`detail-${item.key}`}
-                    className="group-detail hover:bg-bg-subtle/20 transition-colors"
+                    className="table-row-virtual group-detail hover:bg-bg-subtle/20 transition-colors"
                   >
                     {renderDetailCells(item)}
                     <ValueCells item={item} viewMode={viewMode} />
@@ -233,7 +252,7 @@ export default function UsageTable({
 }
 
 UsageTable.propTypes = {
-  title: PropTypes.string.isRequired,
+  title: PropTypes.string,
   columns: PropTypes.arrayOf(PropTypes.shape({
     field: PropTypes.string.isRequired,
     label: PropTypes.string.isRequired,

@@ -141,7 +141,7 @@ export async function POST(request) {
       },
     });
   } catch (error) {
-    console.log("Xiaomi MiMo API key import error:", error);
+    console.error("Xiaomi MiMo API key import failed:", error?.name || "Error");
     return NextResponse.json(
       { error: "API key import failed" },
       { status: 500 },

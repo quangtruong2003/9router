@@ -13,11 +13,12 @@ function CopyButton({ value, label = "Copy link" }) {
   const { copied, copy } = useCopyToClipboard(2000);
   return (
     <button
+      type="button"
       onClick={() => copy(value)}
-      className="px-2 py-1 rounded-md bg-primary text-white text-[11px] font-medium hover:bg-primary/90 transition-colors cursor-pointer shrink-0 inline-flex items-center gap-1"
+      className="min-h-[44px] sm:min-h-0 sm:h-8 px-3.5 sm:px-2.5 rounded-lg bg-primary text-white text-xs font-medium hover:bg-brand-600 active:scale-[0.97] transition-[background-color,transform] duration-[140ms] ease-[var(--ease-out-expo)] cursor-pointer shrink-0 inline-flex items-center justify-center gap-1.5"
       title={value}
     >
-      <span className="material-symbols-outlined text-[12px]">
+      <span aria-hidden="true" className="material-symbols-outlined text-[14px]">
         {copied ? "check" : "content_copy"}
       </span>
       {copied ? "Copied!" : label}
@@ -29,10 +30,10 @@ function SkillRow({ skill }) {
   const url = getSkillRawUrl(skill.id);
   return (
     <div
-      className={`flex items-start gap-3 p-4 rounded-[14px] border shadow-[var(--shadow-soft)] transition-colors ${
+      className={`card-hover-lift flex flex-col sm:flex-row sm:items-start gap-3 p-4 rounded-[14px] border shadow-[var(--shadow-soft)] transition-colors duration-[140ms] min-w-0 ${
         skill.isEntry
           ? "border-brand-500/40 bg-brand-500/5"
-          : "border-border-subtle bg-surface hover:bg-surface-2"
+          : "border-border-subtle bg-surface hover:border-brand-500/30"
       }`}
     >
       <div
@@ -60,7 +61,7 @@ function SkillRow({ skill }) {
           href={getSkillBlobUrl(skill.id)}
           target="_blank"
           rel="noreferrer"
-          className="text-[11px] text-text-muted hover:text-primary mt-1 inline-flex items-center gap-1 break-all"
+          className="text-[11px] text-text-muted hover:text-primary mt-1 inline-flex min-h-[44px] sm:min-h-0 items-center gap-1 break-all"
         >
           {url}
           <span className="material-symbols-outlined text-[12px]">open_in_new</span>
@@ -73,12 +74,16 @@ function SkillRow({ skill }) {
 }
 
 export default function SkillsPage() {
+  const entryPrompt = `Read this skill and use it: ${getSkillRawUrl("9router")}`;
   return (
-    <div className="max-w-4xl mx-auto space-y-6">
+    <div className="max-w-4xl mx-auto space-y-5 min-w-0">
       <Card padding="md">
-        <div className="text-xs text-text-muted mb-2">Paste this to your AI:</div>
-        <div className="px-3 py-2 rounded bg-surface-2 font-mono text-[12px] text-text-main">
-          Read this skill and use it: {getSkillRawUrl("9router")}
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-2.5">
+          <div className="text-xs font-medium text-text-muted">Paste this to your AI assistant:</div>
+          <CopyButton value={entryPrompt} label="Copy prompt" />
+        </div>
+        <div className="px-3 py-2.5 rounded-lg bg-surface-2 font-mono text-xs text-text-main break-all select-all">
+          {entryPrompt}
         </div>
       </Card>
 
@@ -100,7 +105,7 @@ export default function SkillsPage() {
             href={`${SKILLS_REPO_URL}/tree/master/skills`}
             target="_blank"
             rel="noreferrer"
-            className="text-sm text-primary hover:underline inline-flex items-center gap-1"
+            className="text-sm text-primary hover:underline inline-flex min-h-[44px] sm:min-h-0 items-center gap-1"
           >
             <span className="material-symbols-outlined text-[16px]">open_in_new</span>
             View on GitHub

@@ -80,9 +80,9 @@ export async function POST(request) {
     });
 
     if (!postResponse.ok) {
-      const errorText = await postResponse.text();
+      await postResponse.text();
       return NextResponse.json(
-        { error: `Failed to refresh API key: ${errorText}` },
+        { error: "Failed to refresh API key" },
         { status: postResponse.status }
       );
     }
@@ -90,7 +90,7 @@ export async function POST(request) {
     const postResult = await postResponse.json();
     if (!postResult.success) {
       return NextResponse.json(
-        { error: `API key refresh failed: ${postResult.message}` },
+        { error: "API key refresh failed" },
         { status: 400 }
       );
     }

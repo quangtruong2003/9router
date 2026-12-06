@@ -25,6 +25,9 @@ const CLUSTERS = [
   { id: "in", flag: "🇮🇳", name: "India", host: "mimo-server-in" },
 ];
 
+const SESSION_POLL_TIMEOUT_MS = 14 * 60 * 1000;
+const createSessionPollDeadline = () => Date.now() + SESSION_POLL_TIMEOUT_MS;
+
 export default function XiaomiMimoAuthModal({ isOpen, onSuccess, onClose }) {
   const [phase, setPhase] = useState("detecting"); // detecting | found | not-found | importing
   const [detectResult, setDetectResult] = useState(null);
@@ -48,18 +51,32 @@ export default function XiaomiMimoAuthModal({ isOpen, onSuccess, onClose }) {
     setSessPolling(false);
   };
 
-  useEffect(() => () => stopSessionPoll(), []);
-
-  // Detect local credentials when the modal opens (non-blocking: never trap the spinner)
-  useEffect(() => {
-    if (!isOpen) return;
-
-    setPhase("detecting");
-    setError(null);
-    setDetectResult(null);
-    setExistingConnection(null);
+  const [prevIsOpen, setPrevIsOpen] = useState(isOpen);
+  if (isOpen !== prevIsOpen) {
+    setPrevIsOpen(isOpen);
     setShowClusterModal(false);
+    setSessBusy(false);
+    setSessPolling(false);
+    setSessPageUrl(null);
     setSessError(null);
+    if (isOpen) {
+      setPhase("detecting");
+      setError(null);
+      setDetectResult(null);
+      setExistingConnection(null);
+    }
+  }
+
+  // Detect local credentials when the modal opens and ensure any active poll stops on close/unmount
+  useEffect(() => {
+    if (!isOpen) {
+      if (sessTimerRef.current) {
+        clearInterval(sessTimerRef.current);
+        sessTimerRef.current = null;
+      }
+      return;
+    }
+    let cancelled = false;
 
     const runDetect = async () => {
       try {
@@ -67,6 +84,7 @@ export default function XiaomiMimoAuthModal({ isOpen, onSuccess, onClose }) {
           signal: AbortSignal.timeout(5000),
         });
         const data = await res.json();
+        if (cancelled) return;
 
         if (data.found && data.apiKey) {
           setDetectResult(data);
@@ -76,6 +94,7 @@ export default function XiaomiMimoAuthModal({ isOpen, onSuccess, onClose }) {
           fetch("/api/providers", { signal: AbortSignal.timeout(3000) })
             .then((r) => r.json())
             .then((provData) => {
+              if (cancelled) return;
               const foundConn = (provData.connections || []).find(
                 (c) =>
                   c.provider === "xiaomi-mimo" &&
@@ -91,11 +110,18 @@ export default function XiaomiMimoAuthModal({ isOpen, onSuccess, onClose }) {
           setPhase("not-found");
         }
       } catch {
-        setPhase("not-found");
+        if (!cancelled) setPhase("not-found");
       }
     };
 
     runDetect();
+    return () => {
+      cancelled = true;
+      if (sessTimerRef.current) {
+        clearInterval(sessTimerRef.current);
+        sessTimerRef.current = null;
+      }
+    };
   }, [isOpen]);
 
   // Import the auto-detected local desktop credentials
@@ -144,9 +170,9 @@ export default function XiaomiMimoAuthModal({ isOpen, onSuccess, onClose }) {
       setSessPageUrl(data.pageUrl);
       window.open(data.pageUrl, "mimo-session-login", "width=500,height=760");
       setSessPolling(true);
-      const startedAt = Date.now();
+      const deadline = createSessionPollDeadline();
       sessTimerRef.current = setInterval(async () => {
-        if (Date.now() - startedAt > 14 * 60 * 1000) {
+        if (Date.now() > deadline) {
           stopSessionPoll();
           setSessError("Login timed out. Please retry.");
           return;
@@ -169,7 +195,7 @@ export default function XiaomiMimoAuthModal({ isOpen, onSuccess, onClose }) {
               mimoPassToken: sd.passToken,
               mimoUserId: sd.userId || null,
               mimoCUserId: sd.cUserId || null,
-              region: sd.region || sessRegion,
+              region: sd.region || region || sessRegion,
             }),
           });
           const saved = await save.json();
@@ -342,51 +368,40 @@ export default function XiaomiMimoAuthModal({ isOpen, onSuccess, onClose }) {
           </div>
         )}
 
-        {/* Cluster selection sub-modal */}
-        {showClusterModal && (
-          <div className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-in fade-in duration-150">
-            <div className="relative w-full max-w-sm bg-surface border border-border-subtle rounded-[14px] shadow-2xl p-5 flex flex-col gap-3.5 animate-in zoom-in-95 duration-150">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  <span className="material-symbols-outlined text-primary text-lg">public</span>
-                  <h3 className="text-sm font-semibold">Select account cluster</h3>
-                </div>
+        {/* Cluster selection sub-modal — portaled nested Modal participates in LIFO Escape */}
+        <Modal
+          isOpen={showClusterModal}
+          onClose={() => setShowClusterModal(false)}
+          title="Select account cluster"
+          size="sm"
+          footer={
+            <Button onClick={() => setShowClusterModal(false)} variant="ghost" size="sm" fullWidth>
+              Cancel
+            </Button>
+          }
+        >
+          <div className="flex flex-col gap-3">
+            <p className="text-xs text-text-muted">Choose the region cluster of your Xiaomi account:</p>
+            <div className="flex flex-col gap-2">
+              {CLUSTERS.map((c) => (
                 <button
+                  key={c.id}
                   type="button"
-                  onClick={() => setShowClusterModal(false)}
-                  className="text-text-muted hover:text-text-primary p-1 rounded-md transition-colors cursor-pointer"
+                  onClick={() => startSessionLogin(c.id)}
+                  className="min-h-[44px] p-3 rounded-lg border border-border hover:border-primary hover:bg-primary/5 transition-[border-color,background-color] duration-[140ms] text-left flex items-start gap-3 group cursor-pointer"
                 >
-                  <span className="material-symbols-outlined text-lg">close</span>
-                </button>
-              </div>
-
-              <p className="text-xs text-text-muted">Choose the region cluster of your Xiaomi account:</p>
-
-              <div className="flex flex-col gap-2">
-                {CLUSTERS.map((c) => (
-                  <button
-                    key={c.id}
-                    type="button"
-                    onClick={() => startSessionLogin(c.id)}
-                    className="p-3 rounded-lg border border-border hover:border-primary hover:bg-primary/5 transition-all text-left flex items-start gap-3 group cursor-pointer"
-                  >
-                    <span className="text-2xl mt-0.5">{c.flag}</span>
-                    <div className="flex-1 min-w-0">
-                      <div className="text-sm font-semibold group-hover:text-primary transition-colors">
-                        {c.name}
-                      </div>
-                      <div className="text-xs text-text-muted mt-0.5">{c.host}</div>
+                  <span className="text-2xl mt-0.5">{c.flag}</span>
+                  <div className="flex-1 min-w-0">
+                    <div className="text-sm font-semibold group-hover:text-primary transition-colors">
+                      {c.name}
                     </div>
-                  </button>
-                ))}
-              </div>
-
-              <Button onClick={() => setShowClusterModal(false)} variant="ghost" size="sm" fullWidth>
-                Cancel
-              </Button>
+                    <div className="text-xs text-text-muted mt-0.5">{c.host}</div>
+                  </div>
+                </button>
+              ))}
             </div>
           </div>
-        )}
+        </Modal>
       </div>
     </Modal>
   );

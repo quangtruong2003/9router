@@ -22,7 +22,7 @@ export async function refreshXaiToken(refreshToken, log) {
         idToken: tokens.id_token,
       };
     } catch (e) {
-      log?.warn?.("TOKEN_REFRESH", `xai refresh failed: ${e?.message || e}`);
+      log?.warn?.("TOKEN_REFRESH", "xai refresh failed", { error: e?.name || "Error" });
       const msg = String(e?.message || "");
       if (msg.includes("invalid_grant") || msg.includes("invalid_request")) {
         return { error: "invalid_grant" };
@@ -111,10 +111,9 @@ export async function refreshAccessToken(provider, refreshToken, credentials, lo
     const response = await fetch(url, { method: "POST", headers, body });
 
     if (!response.ok) {
-      const errorText = await response.text();
+      await response.text();
       log?.error?.("TOKEN_REFRESH", `Failed to refresh token for ${provider}`, {
         status: response.status,
-        error: errorText,
       });
       return null;
     }
@@ -135,7 +134,7 @@ export async function refreshAccessToken(provider, refreshToken, credentials, lo
     };
   } catch (error) {
     log?.error?.("TOKEN_REFRESH", `Error refreshing token for ${provider}`, {
-      error: error.message,
+      error: error?.name || "Error",
     });
     return null;
   }
@@ -167,10 +166,9 @@ export async function refreshClineToken(refreshToken, log) {
       });
 
       if (!response.ok) {
-        const errorText = await response.text();
+        await response.text();
         log?.error?.("TOKEN_REFRESH", "Failed to refresh Cline token", {
           status: response.status,
-          error: errorText,
         });
         return null;
       }
@@ -189,7 +187,7 @@ export async function refreshClineToken(refreshToken, log) {
         expiresIn,
       };
     } catch (error) {
-      log?.error?.("TOKEN_REFRESH", `Error refreshing Cline token: ${error.message}`);
+      log?.error?.("TOKEN_REFRESH", "Error refreshing Cline token", { error: error?.name || "Error" });
       return null;
     }
   }, log);
@@ -219,8 +217,8 @@ export async function refreshGoogleToken(refreshToken, clientId, clientSecret, l
     });
 
     if (!response.ok) {
-      const errorText = await response.text();
-      log?.error?.("TOKEN_REFRESH", "Failed to refresh Google token", { status: response.status, error: errorText });
+      await response.text();
+      log?.error?.("TOKEN_REFRESH", "Failed to refresh Google token", { status: response.status });
       return null;
     }
 
@@ -228,7 +226,7 @@ export async function refreshGoogleToken(refreshToken, clientId, clientSecret, l
     log?.info?.("TOKEN_REFRESH", "Successfully refreshed Google token", { hasNewAccessToken: !!tokens.access_token, expiresIn: tokens.expires_in });
     return { accessToken: tokens.access_token, refreshToken: tokens.refresh_token || refreshToken, expiresIn: tokens.expires_in };
   } catch (error) {
-    log?.error?.("TOKEN_REFRESH", `Network error refreshing Google token: ${error.message}`);
+    log?.error?.("TOKEN_REFRESH", "Network error refreshing Google token", { error: error?.name || "Error" });
     return null;
   }
   }, log);
@@ -278,15 +276,12 @@ export async function refreshCodexToken(refreshToken, log) {
         if (failure.permanent) {
           log?.error?.("TOKEN_REFRESH", "Codex refresh token already used or invalid. Re-auth required.", {
             status: response.status,
-            code: failure.code,
           });
           return { error: "unrecoverable_refresh_error", code: failure.code };
         }
 
         log?.error?.("TOKEN_REFRESH", "Failed to refresh Codex token", {
           status: response.status,
-          error: errorText,
-          code: failure.code,
           permanent: failure.permanent,
         });
         return null;
@@ -308,7 +303,7 @@ export async function refreshCodexToken(refreshToken, log) {
         expiresIn: tokens.expires_in,
       };
     } catch (error) {
-      log?.error?.("TOKEN_REFRESH", `Network error refreshing Codex token: ${error.message}`);
+      log?.error?.("TOKEN_REFRESH", "Network error refreshing Codex token", { error: error?.name || "Error" });
       return null;
     }
   }, log);
@@ -337,7 +332,7 @@ export async function refreshKiroToken(refreshToken, providerSpecificData, log, 
     try {
       refreshRequest = buildExternalIdpRefreshParams(refreshToken, providerSpecificData);
     } catch (error) {
-      log?.warn?.("TOKEN_REFRESH", `Invalid Kiro external_idp refresh config: ${error.message}`);
+      log?.warn?.("TOKEN_REFRESH", "Invalid Kiro external_idp refresh config", { error: error?.name || "Error" });
       return null;
     }
 
@@ -351,10 +346,9 @@ export async function refreshKiroToken(refreshToken, providerSpecificData, log, 
     }, proxyOptions);
 
     if (!response.ok) {
-      const errorText = await response.text();
+      await response.text();
       log?.error?.("TOKEN_REFRESH", "Failed to refresh Kiro external_idp token", {
         status: response.status,
-        error: errorText,
       });
       return null;
     }
@@ -396,10 +390,9 @@ export async function refreshKiroToken(refreshToken, providerSpecificData, log, 
     }, proxyOptions);
 
     if (!response.ok) {
-      const errorText = await response.text();
+      await response.text();
       log?.error?.("TOKEN_REFRESH", "Failed to refresh Kiro AWS token", {
         status: response.status,
-        error: errorText,
       });
       return null;
     }
@@ -432,10 +425,9 @@ export async function refreshKiroToken(refreshToken, providerSpecificData, log, 
   }, proxyOptions);
 
   if (!response.ok) {
-    const errorText = await response.text();
+    await response.text();
     log?.error?.("TOKEN_REFRESH", "Failed to refresh Kiro social token", {
       status: response.status,
-      error: errorText,
     });
     return null;
   }
@@ -482,10 +474,9 @@ export async function refreshCopilotToken(githubAccessToken, log) {
     });
 
     if (!response.ok) {
-      const errorText = await response.text();
+      await response.text();
       log?.error?.("TOKEN_REFRESH", "Failed to refresh Copilot token", {
         status: response.status,
-        error: errorText
       });
       return null;
     }
@@ -503,7 +494,7 @@ export async function refreshCopilotToken(githubAccessToken, log) {
     };
   } catch (error) {
     log?.error?.("TOKEN_REFRESH", "Error refreshing Copilot token", {
-      error: error.message
+      error: error?.name || "Error"
     });
     return null;
   }
@@ -533,10 +524,9 @@ export async function refreshCodebuddyToken(refreshToken, log) {
     });
 
     if (!response.ok) {
-      const errorText = await response.text();
+      await response.text();
       log?.error?.("TOKEN_REFRESH", "Failed to refresh CodeBuddy token", {
         status: response.status,
-        error: errorText,
       });
       return null;
     }
@@ -544,8 +534,7 @@ export async function refreshCodebuddyToken(refreshToken, log) {
     const data = await response.json();
     if (data.code !== 0 || !data.data?.accessToken) {
       log?.error?.("TOKEN_REFRESH", "CodeBuddy token refresh returned no token", {
-        code: data.code,
-        msg: data.msg,
+        code: typeof data.code === "number" ? data.code : null,
       });
       return null;
     }
@@ -584,10 +573,9 @@ export async function refreshCodebuddyIntlToken(refreshToken, log) {
     });
 
     if (!response.ok) {
-      const errorText = await response.text();
+      await response.text();
       log?.error?.("TOKEN_REFRESH", "Failed to refresh CodeBuddy intl token", {
         status: response.status,
-        error: errorText,
       });
       return null;
     }
@@ -595,8 +583,7 @@ export async function refreshCodebuddyIntlToken(refreshToken, log) {
     const data = await response.json();
     if (data.code !== 0 || !data.data?.accessToken) {
       log?.error?.("TOKEN_REFRESH", "CodeBuddy intl token refresh returned no token", {
-        code: data.code,
-        msg: data.msg,
+        code: typeof data.code === "number" ? data.code : null,
       });
       return null;
     }
@@ -644,10 +631,9 @@ export async function refreshTraeToken(refreshToken, credentials, log) {
       });
 
       if (!response.ok) {
-        const errorText = await response.text();
+        await response.text();
         log?.error?.("TOKEN_REFRESH", "Failed to refresh Trae token", {
           status: response.status,
-          error: errorText,
         });
         return null;
       }
@@ -656,7 +642,7 @@ export async function refreshTraeToken(refreshToken, credentials, log) {
       const result = payload?.Result || payload?.result || payload;
       const accessToken = result?.AccessToken || result?.accessToken;
       if (!accessToken) {
-        log?.error?.("TOKEN_REFRESH", "Trae refresh returned no AccessToken", { payload });
+        log?.error?.("TOKEN_REFRESH", "Trae refresh returned no AccessToken");
         return null;
       }
 
@@ -682,7 +668,7 @@ export async function refreshTraeToken(refreshToken, credentials, log) {
         expiresIn,
       };
     } catch (error) {
-      log?.error?.("TOKEN_REFRESH", `Error refreshing Trae token: ${error.message}`);
+      log?.error?.("TOKEN_REFRESH", "Error refreshing Trae token", { error: error?.name || "Error" });
       return null;
     }
   }, log);
@@ -742,12 +728,11 @@ export async function refreshMiniMaxCodeToken(provider, refreshToken, log) {
       });
       const data = await response.json().catch(() => null);
       if (!response.ok || (data && typeof data.error === "string" && data.error)) {
-        const code = data?.error || `HTTP ${response.status}`;
         if (response.status === 400 && data?.error === "invalid_grant") {
           log?.warn?.("TOKEN_REFRESH", `MiniMax refresh token spent/rejected (${provider}) — sign-in gone`);
           return { error: "invalid_grant" };
         }
-        log?.error?.("TOKEN_REFRESH", `MiniMax token refresh failed (${provider})`, { status: response.status, error: code });
+        log?.error?.("TOKEN_REFRESH", `MiniMax token refresh failed (${provider})`, { status: response.status });
         return null;
       }
       if (!data?.access_token) {
@@ -762,7 +747,7 @@ export async function refreshMiniMaxCodeToken(provider, refreshToken, log) {
         expiresIn: data.expires_in,
       };
     } catch (error) {
-      log?.error?.("TOKEN_REFRESH", `Error refreshing MiniMax token (${provider}): ${error.message}`);
+      log?.error?.("TOKEN_REFRESH", `Error refreshing MiniMax token (${provider})`, { error: error?.name || "Error" });
       return null;
     }
   }, log);
@@ -790,10 +775,9 @@ export async function refreshNousToken(refreshToken, log) {
       });
 
       if (!tokenResponse.ok) {
-        const error = await tokenResponse.text().catch(() => "");
+        await tokenResponse.text().catch(() => "");
         log?.error?.("TOKEN_REFRESH", "Failed to refresh Nous token", {
           status: tokenResponse.status,
-          error,
         });
         return null;
       }
@@ -828,11 +812,11 @@ export async function refreshNousToken(refreshToken, log) {
           agentKeyExpiresAt = agentKeyData.expires_at || null;
           log?.info?.("TOKEN_REFRESH", "Nous agent key minted successfully");
         } else {
-          const error = await agentKeyResponse.text().catch(() => "");
-          log?.warn?.("TOKEN_REFRESH", "Failed to mint Nous agent key, falling back to access_token", { error });
+          await agentKeyResponse.text().catch(() => "");
+          log?.warn?.("TOKEN_REFRESH", "Failed to mint Nous agent key, falling back to access_token", { status: agentKeyResponse.status });
         }
       } catch (mintErr) {
-        log?.warn?.("TOKEN_REFRESH", `Nous agent key mint error: ${mintErr?.message || mintErr}`);
+        log?.warn?.("TOKEN_REFRESH", "Nous agent key mint error", { error: mintErr?.name || "Error" });
       }
 
       return {
@@ -847,7 +831,7 @@ export async function refreshNousToken(refreshToken, log) {
         },
       };
     } catch (error) {
-      log?.error?.("TOKEN_REFRESH", `Error refreshing Nous token: ${error.message}`);
+      log?.error?.("TOKEN_REFRESH", "Error refreshing Nous token", { error: error?.name || "Error" });
       return null;
     }
   }, log);

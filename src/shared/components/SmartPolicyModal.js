@@ -1,11 +1,21 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState } from "react";
 import Modal from "./Modal";
 import Button from "./Button";
 import Badge from "./Badge";
 
 const QUICK_THRESHOLDS = [60, 70, 75, 80, 85, 90];
+
+function normalizeInitialPolicy(currentPolicy) {
+  const initialPolicy = currentPolicy || "smart";
+  return initialPolicy.startsWith("smart-switch") ? "smart" : initialPolicy;
+}
+
+function normalizeInitialThreshold(currentThreshold) {
+  const parsedThresh = Math.round((currentThreshold || 0.8) * (currentThreshold <= 1 ? 100 : 1));
+  return parsedThresh || 80;
+}
 
 export default function SmartPolicyModal({
   isOpen,
@@ -15,20 +25,22 @@ export default function SmartPolicyModal({
   currentThreshold = 80,
   onSave,
 }) {
-  const [selectedPolicy, setSelectedPolicy] = useState("smart");
-  const [threshold, setThreshold] = useState(80);
+  const [selectedPolicy, setSelectedPolicy] = useState(() => normalizeInitialPolicy(currentPolicy));
+  const [threshold, setThreshold] = useState(() => normalizeInitialThreshold(currentThreshold));
+  const [prevSync, setPrevSync] = useState(() => ({ isOpen, currentPolicy, currentThreshold }));
 
-  useEffect(() => {
-    if (isOpen) {
-      let initialPolicy = currentPolicy || "smart";
-      if (initialPolicy.startsWith("smart-switch")) {
-        initialPolicy = "smart";
-      }
-      setSelectedPolicy(initialPolicy);
-      const parsedThresh = Math.round((currentThreshold || 0.8) * (currentThreshold <= 1 ? 100 : 1));
-      setThreshold(parsedThresh || 80);
-    }
-  }, [isOpen, currentPolicy, currentThreshold]);
+  if (
+    isOpen &&
+    (prevSync.isOpen !== isOpen ||
+      prevSync.currentPolicy !== currentPolicy ||
+      prevSync.currentThreshold !== currentThreshold)
+  ) {
+    setPrevSync({ isOpen, currentPolicy, currentThreshold });
+    setSelectedPolicy(normalizeInitialPolicy(currentPolicy));
+    setThreshold(normalizeInitialThreshold(currentThreshold));
+  } else if (!isOpen && prevSync.isOpen) {
+    setPrevSync({ isOpen, currentPolicy, currentThreshold });
+  }
 
   const handleSave = () => {
     const finalThreshold = selectedPolicy === "custom"
@@ -100,7 +112,7 @@ export default function SmartPolicyModal({
               <div
                 key={p.id}
                 onClick={() => setSelectedPolicy(p.id)}
-                className={`relative flex flex-col rounded-xl border p-3 cursor-pointer transition-all ${
+                className={`relative flex flex-col rounded-xl border p-3 cursor-pointer transition-[border-color,background-color] duration-[140ms] ${
                   isSelected
                     ? "border-primary bg-primary/[0.04] shadow-sm"
                     : "border-border/60 hover:border-border hover:bg-black/[0.01] dark:hover:bg-white/[0.01]"
@@ -109,7 +121,7 @@ export default function SmartPolicyModal({
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
                     <span
-                      className={`size-4 rounded-full border flex items-center justify-center shrink-0 transition-all ${
+                      className={`size-4 rounded-full border flex items-center justify-center shrink-0 transition-[border-color,background-color] duration-[140ms] ${
                         isSelected
                           ? "border-primary bg-primary text-white"
                           : "border-border-subtle bg-surface"
@@ -161,14 +173,14 @@ export default function SmartPolicyModal({
                       className="w-full accent-primary cursor-pointer h-1.5 bg-black/10 dark:bg-white/10 rounded-lg appearance-none"
                     />
 
-                    <div className="flex items-center gap-1.5 pt-1">
+                    <div className="flex flex-wrap items-center gap-1.5 pt-1">
                       <span className="text-[10px] text-text-muted mr-1">Presets:</span>
                       {QUICK_THRESHOLDS.map((pct) => (
                         <button
                           key={pct}
                           type="button"
                           onClick={() => setThreshold(pct)}
-                          className={`px-2 py-0.5 rounded text-[11px] font-mono transition-colors ${
+                          className={`min-h-[44px] min-w-[44px] sm:min-h-0 sm:min-w-0 px-2.5 sm:px-2 py-2 sm:py-0.5 rounded text-xs sm:text-[11px] font-mono transition-colors ${
                             threshold === pct
                               ? "bg-primary text-white font-semibold"
                               : "bg-black/5 dark:bg-white/5 text-text-muted hover:text-text-main"

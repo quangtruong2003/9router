@@ -63,36 +63,98 @@ export async function GET() {
   }
 }
 
+function buildResetUnavailableFields(connection) {
+  return connection.testStatus === "unavailable"
+    ? {
+        testStatus: "active",
+        lastError: null,
+        lastErrorAt: null,
+        backoffLevel: 0,
+      }
+    : {};
+}
+
+function getAllLockNullPatch(connection) {
+  const patch = {};
+  for (const [key, value] of Object.entries(connection)) {
+    if (key.startsWith(MODEL_LOCK_PREFIX) && value) {
+      patch[key] = null;
+    }
+  }
+  return patch;
+}
+
 export async function POST(request) {
   try {
-    const { action, provider, model } = await request.json();
+    const body = await request.json().catch(() => null);
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      return NextResponse.json({ error: "Invalid request" }, { status: 400 });
+    }
+    const { action, provider, model, connectionId } = body;
+
+    if (action === "clearAll") {
+      const connections = await getProviderConnections();
+      let clearedCount = 0;
+      await Promise.all(
+        connections.map(async (connection) => {
+          const lockPatch = getAllLockNullPatch(connection);
+          const resetFields = buildResetUnavailableFields(connection);
+          const patch = { ...lockPatch, ...resetFields };
+          if (Object.keys(patch).length > 0) {
+            clearedCount += 1;
+            await updateProviderConnection(connection.id, patch);
+          }
+        }),
+      );
+      return NextResponse.json({ ok: true, clearedCount });
+    }
 
     if (action !== "clearCooldown" || !provider || !model) {
       return NextResponse.json({ error: "Invalid request" }, { status: 400 });
     }
 
-    const connections = await getProviderConnections({ provider });
+    const allProviderConnections = await getProviderConnections({ provider });
+    const targetConnections = connectionId
+      ? allProviderConnections.filter((c) => c.id === connectionId)
+      : allProviderConnections;
+
+    if (model === "__all") {
+      let clearedCount = 0;
+      await Promise.all(
+        targetConnections.map(async (connection) => {
+          const lockPatch = getAllLockNullPatch(connection);
+          const resetFields = buildResetUnavailableFields(connection);
+          const patch = { ...lockPatch, ...resetFields };
+          if (Object.keys(patch).length > 0) {
+            clearedCount += 1;
+            await updateProviderConnection(connection.id, patch);
+          }
+        }),
+      );
+      return NextResponse.json({ ok: true, clearedCount });
+    }
+
     const lockKey = `${MODEL_LOCK_PREFIX}${model}`;
+    let clearedCount = 0;
 
     await Promise.all(
-      connections
+      targetConnections
         .filter((connection) => connection[lockKey])
-        .map((connection) =>
-          updateProviderConnection(connection.id, {
+        .map(async (connection) => {
+          clearedCount += 1;
+          // Only reset testStatus to "active" when no other active locks remain;
+          // updateProviderConnection clears all modelLock_* keys whenever testStatus becomes "active".
+          const hasOtherActiveLocks = getActiveModelLocks(connection).some(
+            (lock) => lock.key !== lockKey,
+          );
+          await updateProviderConnection(connection.id, {
             [lockKey]: null,
-            ...(connection.testStatus === "unavailable"
-              ? {
-                  testStatus: "active",
-                  lastError: null,
-                  lastErrorAt: null,
-                  backoffLevel: 0,
-                }
-              : {}),
-          }),
-        ),
+            ...(hasOtherActiveLocks ? {} : buildResetUnavailableFields(connection)),
+          });
+        }),
     );
 
-    return NextResponse.json({ ok: true });
+    return NextResponse.json({ ok: true, clearedCount });
   } catch (error) {
     console.error("[API] Failed to clear model cooldown:", error);
     return NextResponse.json(

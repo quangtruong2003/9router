@@ -106,6 +106,7 @@ export async function POST(request) {
       { status: 401 }
     );
   } catch (error) {
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    console.error("[auth/login] request failed:", error?.name || "Error");
+    return NextResponse.json({ error: "Login failed. Please try again." }, { status: 500, headers: NO_STORE_HEADERS });
   }
 }

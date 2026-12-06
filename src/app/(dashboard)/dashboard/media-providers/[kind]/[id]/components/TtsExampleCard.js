@@ -1,11 +1,12 @@
 "use client";
 
-import { useState, useEffect } from "react";
-import { Card } from "@/shared/components";
+import { useState, useEffect, useSyncExternalStore } from "react";
+import { Card, Modal } from "@/shared/components";
 import { AI_PROVIDERS, getProviderAlias } from "@/shared/constants/providers";
 import { getModelsByProviderId, getModelKind } from "@/shared/constants/models";
 import { useCopyToClipboard } from "@/shared/hooks/useCopyToClipboard";
 import { TTS_PROVIDER_CONFIG } from "@/shared/constants/ttsProviders";
+import { UPDATER_CONFIG } from "@/shared/constants/config";
 import { translate } from "@/i18n/runtime";
 import { getTtsVoicesForModel } from "open-sse/config/ttsModels.js";
 import { GOOGLE_TTS_LANGUAGES } from "open-sse/config/googleTtsLanguages.js";
@@ -50,6 +51,55 @@ function pcmToWavBlob(pcmArrayBuffer, sampleRate = 24000, numChannels = 1) {
   return new Blob([buffer], { type: "audio/wav" });
 }
 
+const DEFAULT_LOCAL_ORIGIN = `http://127.0.0.1:${UPDATER_CONFIG.appPort}`;
+const noopSubscribe = () => () => {};
+const getOriginSnapshot = () => (typeof window !== "undefined" ? window.location.origin : DEFAULT_LOCAL_ORIGIN);
+const getServerOriginSnapshot = () => DEFAULT_LOCAL_ORIGIN;
+
+function getInitialTtsProviderState(providerId, config) {
+  const initialModel = (() => {
+    const cfgModels = AI_PROVIDERS[providerId]?.ttsConfig?.models;
+    if (cfgModels?.length) return cfgModels[0].id;
+    if (config.hasModelSelector && config.modelKey) {
+      const models = getModelsByProviderId(config.modelKey);
+      return models?.[0]?.id || "";
+    }
+    return "";
+  })();
+
+  let voiceId = config.defaultVoiceId || "";
+  let selectedVoice = config.defaultVoiceId || "";
+  let selectedVoiceName = "";
+  let countryVoices = [];
+  let selectedLang = "";
+  const responseFormat = config.defaultFormat || config.formatOptions?.[0]?.value || "mp3";
+
+  // Pre-select default voice based on provider config
+  if (config.voiceSource === "hardcoded") {
+    const voices = (config.voicesPerModel && initialModel)
+      ? (getTtsVoicesForModel(providerId, initialModel) || [])
+      : getModelsByProviderId(config.voiceKey || providerId).filter((m) => getModelKind(m) === "tts");
+    if (voices.length) {
+      if (config.hasBrowseButton) {
+        // Google TTS: pre-select "en" (English) as default, show as single voice chip
+        const defaultVoice = voices.find((v) => v.id === "en") || voices[0];
+        selectedLang = defaultVoice.id;
+        selectedVoice = defaultVoice.id;
+        selectedVoiceName = defaultVoice.name;
+        countryVoices = [{ id: defaultVoice.id, name: defaultVoice.name }];
+      } else {
+        // OpenAI/OpenRouter: set voice chips directly (no language picker)
+        countryVoices = voices;
+        selectedVoice = voices[0].id;
+        selectedVoiceName = voices[0].name || voices[0].id;
+        if (config.hasVoiceIdInput) voiceId = voices[0].id;
+      }
+    }
+  }
+
+  return { initialModel, voiceId, selectedVoice, selectedVoiceName, countryVoices, selectedLang, responseFormat };
+}
+
 export function TtsExampleCard({ providerId }) {
   const providerAlias = getProviderAlias(providerId);
   const config = TTS_PROVIDER_CONFIG[providerId] || TTS_PROVIDER_CONFIG["edge-tts"];
@@ -58,22 +108,17 @@ export function TtsExampleCard({ providerId }) {
     { value: "json", label: "JSON (Base64)" },
   ];
 
+  const [initialState] = useState(() => getInitialTtsProviderState(providerId, config));
   // Voice state
-  const [selectedVoice, setSelectedVoice]     = useState(config.defaultVoiceId || "");
-  const [selectedVoiceName, setSelectedVoiceName] = useState("");
-  const [voiceId, setVoiceId]               = useState(config.defaultVoiceId || ""); // editable voice id (elevenlabs/config providers)
+  const [selectedVoice, setSelectedVoice]     = useState(initialState.selectedVoice);
+  const [selectedVoiceName, setSelectedVoiceName] = useState(initialState.selectedVoiceName);
+  const [voiceId, setVoiceId]               = useState(initialState.voiceId); // editable voice id (elevenlabs/config providers)
   // Voices shown below Voice row after language selected
-  const [countryVoices, setCountryVoices]     = useState([]);
-  const [selectedLang, setSelectedLang]       = useState("");
-  const [selectedModel, setSelectedModel]     = useState(() => {
-    const cfgModels = AI_PROVIDERS[providerId]?.ttsConfig?.models;
-    if (cfgModels?.length) return cfgModels[0].id;
-    if (config.hasModelSelector && config.modelKey) {
-      const models = getModelsByProviderId(config.modelKey);
-      return models?.[0]?.id || "";
-    }
-    return "";
-  });
+  const [countryVoices, setCountryVoices]     = useState(initialState.countryVoices);
+  const [selectedLang, setSelectedLang]       = useState(initialState.selectedLang);
+  const [selectedModel, setSelectedModel]     = useState(initialState.initialModel);
+  const [prevProviderId, setPrevProviderId]   = useState(providerId);
+  const [prevSelectedModel, setPrevSelectedModel] = useState(initialState.initialModel);
 
   // Live model list (providers with config.modelsEndpoint); null → static list below
   const [liveModels, setLiveModels] = useState(null);
@@ -92,9 +137,9 @@ export function TtsExampleCard({ providerId }) {
   const [style, setStyle]               = useState(""); // style/voice instructions (e.g. MiMo voicedesign)
   const [apiKey, setApiKey]             = useState("");
   const [useTunnel, setUseTunnel]       = useState(false);
-  const [localEndpoint, setLocalEndpoint]   = useState("");
+  const localEndpoint = useSyncExternalStore(noopSubscribe, getOriginSnapshot, getServerOriginSnapshot);
   const [tunnelEndpoint, setTunnelEndpoint] = useState("");
-  const [responseFormat, setResponseFormat] = useState(() => config.defaultFormat || config.formatOptions?.[0]?.value || "mp3");
+  const [responseFormat, setResponseFormat] = useState(initialState.responseFormat);
   const [audioUrl, setAudioUrl]         = useState("");
   const [downloadUrl, setDownloadUrl]   = useState("");
   const [jsonResponse, setJsonResponse] = useState(null); // Store JSON response
@@ -115,84 +160,58 @@ export function TtsExampleCard({ providerId }) {
   // Number of stored provider connections (shown when no dashboard API key)
   const [connectionCount, setConnectionCount] = useState(0);
 
+  // Re-initialize model and voice state synchronously when providerId changes
+  if (providerId !== prevProviderId) {
+    setPrevProviderId(providerId);
+    const next = getInitialTtsProviderState(providerId, config);
+    setSelectedModel(next.initialModel);
+    setPrevSelectedModel(next.initialModel);
+    setLiveModels(null);
+    setVoiceId(next.voiceId);
+    setSelectedVoice(next.selectedVoice);
+    setSelectedVoiceName(next.selectedVoiceName);
+    setCountryVoices(next.countryVoices);
+    setSelectedLang(next.selectedLang);
+    setLanguages([]);
+    setByLang({});
+    setResponseFormat(next.responseFormat);
+    setAudioUrl("");
+    setDownloadUrl("");
+    setJsonResponse(null);
+    setError("");
+    setLatency(null);
+  } else if (selectedModel !== prevSelectedModel) {
+    setPrevSelectedModel(selectedModel);
+    if (config.voicesPerModel && selectedModel) {
+      const voices = getTtsVoicesForModel(providerId, selectedModel) || [];
+      setCountryVoices(voices);
+      if (voices.length) {
+        setSelectedVoice(voices[0].id);
+        setSelectedVoiceName(voices[0].name || voices[0].id);
+      } else {
+        // Model has no preset voices (voicedesign/voiceclone) — drop stale voice
+        setSelectedVoice("");
+        setSelectedVoiceName("");
+      }
+    }
+  }
+
   useEffect(() => {
-    setLocalEndpoint(window.location.origin);
+    let cancelled = false;
     fetch("/api/keys")
       .then((r) => r.json())
-      .then((d) => { setApiKey((d.keys || []).find((k) => k.isActive !== false)?.key || ""); })
+      .then((d) => { if (!cancelled) setApiKey((d.keys || []).find((k) => k.isActive !== false)?.key || ""); })
       .catch(() => {});
     fetch("/api/providers", { cache: "no-store" })
       .then((r) => r.json())
-      .then((d) => { setConnectionCount((d.connections || []).filter((c) => c.provider === providerId && c.isActive !== false).length); })
+      .then((d) => { if (!cancelled) setConnectionCount((d.connections || []).filter((c) => c.provider === providerId && c.isActive !== false).length); })
       .catch(() => {});
     fetch("/api/tunnel/status")
       .then((r) => r.json())
-      .then((d) => { if (d.publicUrl) setTunnelEndpoint(d.publicUrl); })
+      .then((d) => { if (!cancelled && d.publicUrl) setTunnelEndpoint(d.publicUrl); })
       .catch(() => {});
-
-    // Re-initialize model and voice state when providerId changes
-    const initialModel = (() => {
-      const cfgModels = AI_PROVIDERS[providerId]?.ttsConfig?.models;
-      if (cfgModels?.length) return cfgModels[0].id;
-      if (config.hasModelSelector && config.modelKey) {
-        const models = getModelsByProviderId(config.modelKey);
-        return models?.[0]?.id || "";
-      }
-      return "";
-    })();
-    setSelectedModel(initialModel);
-    setVoiceId(config.defaultVoiceId || "");
-    setSelectedVoice(config.defaultVoiceId || "");
-    setSelectedVoiceName("");
-    setCountryVoices([]);
-    setSelectedLang("");
-    setResponseFormat(config.defaultFormat || config.formatOptions?.[0]?.value || "mp3");
-    setAudioUrl("");
-    setDownloadUrl("");
-
-    // Pre-select default voice based on provider config
-    if (config.voiceSource === "hardcoded") {
-      const defaultModel = initialModel;
-      // Use per-model voices if available, else flat list
-      const voices = (config.voicesPerModel && defaultModel)
-        ? (getTtsVoicesForModel(providerId, defaultModel) || [])
-        : getModelsByProviderId(config.voiceKey || providerId).filter((m) => getModelKind(m) === "tts");
-      if (voices.length) {
-        if (config.hasBrowseButton) {
-          // Google TTS: pre-select "en" (English) as default, show as single voice chip
-          const defaultVoice = voices.find((v) => v.id === "en") || voices[0];
-          setSelectedLang(defaultVoice.id);
-          setSelectedVoice(defaultVoice.id);
-          setSelectedVoiceName(defaultVoice.name);
-          setCountryVoices([{ id: defaultVoice.id, name: defaultVoice.name }]);
-        } else {
-          // OpenAI/OpenRouter: set voice chips directly (no language picker)
-          setCountryVoices(voices);
-          setSelectedVoice(voices[0].id);
-          setSelectedVoiceName(voices[0].name || voices[0].id);
-          if (config.hasVoiceIdInput) setVoiceId(voices[0].id);
-        }
-      }
-    }
-    // api-language (edge-tts, local-device, elevenlabs): NO default load, wait for user to pick language
-    // config (nvidia, hyperbolic, deepgram, huggingface, cartesia, playht, coqui, tortoise, inworld, qwen):
-    // use ttsConfig.models for model selector; voice is empty by default (backend uses provider default)
+    return () => { cancelled = true; };
   }, [providerId]);
-
-  // Update voices when model changes (voicesPerModel providers)
-  useEffect(() => {
-    if (!config.voicesPerModel || !selectedModel) return;
-    const voices = getTtsVoicesForModel(providerId, selectedModel) || [];
-    setCountryVoices(voices);
-    if (voices.length) {
-      setSelectedVoice(voices[0].id);
-      setSelectedVoiceName(voices[0].name || voices[0].id);
-    } else {
-      // Model has no preset voices (voicedesign/voiceclone) — drop stale voice
-      setSelectedVoice("");
-      setSelectedVoiceName("");
-    }
-  }, [selectedModel]);
 
   // Open modal — load language list
   const openModal = async () => {
@@ -428,16 +447,18 @@ export function TtsExampleCard({ providerId }) {
             <Row label="Language">
               <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row sm:items-center">
                 <button
+                  type="button"
                   onClick={openModal}
-                  className="w-full min-w-0 flex-1 px-3 py-1.5 text-sm border border-border rounded-lg bg-background font-mono truncate text-left hover:border-primary/40 transition-colors"
+                  className="w-full min-w-0 min-h-[44px] sm:min-h-0 flex-1 px-3 py-2 sm:py-1.5 text-sm border border-border rounded-lg bg-background font-mono truncate text-left hover:border-primary/40 transition-colors"
                 >
                   {selectedLang
                     ? <span className="text-text-main">{languages.find((l) => l.code === selectedLang)?.name || selectedLang}</span>
                     : <span className="text-text-muted">No language selected</span>}
                 </button>
                 <button
+                  type="button"
                   onClick={openModal}
-                  className="flex w-full items-center justify-center gap-1 text-xs px-2.5 py-1.5 rounded-lg border border-border text-text-muted hover:text-primary hover:border-primary/40 transition-colors sm:w-auto sm:shrink-0"
+                  className="flex w-full min-h-[44px] sm:min-h-0 items-center justify-center gap-1 text-xs px-3 sm:px-2.5 py-2 sm:py-1.5 rounded-lg border border-border text-text-muted hover:text-primary hover:border-primary/40 transition-colors sm:w-auto sm:shrink-0"
                 >
                   <span className="material-symbols-outlined text-[14px]">language</span>
                   Select language
@@ -532,13 +553,14 @@ export function TtsExampleCard({ providerId }) {
               <input
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
-                className="w-full px-3 py-1.5 pr-7 text-sm border border-border rounded-lg bg-background focus:outline-none focus:border-primary"
+                className="w-full min-h-[44px] sm:min-h-0 px-3 py-2 sm:py-1.5 pr-11 sm:pr-7 text-sm border border-border rounded-lg bg-background focus:outline-none focus:border-primary"
               />
               {input && (
                 <button
                   type="button"
                   onClick={() => setInput("")}
-                  className="absolute right-2 top-1/2 -translate-y-1/2 text-text-muted hover:text-primary transition-colors"
+                  aria-label="Clear input"
+                  className="absolute right-0 sm:right-2 top-1/2 -translate-y-1/2 flex size-11 sm:size-6 items-center justify-center text-text-muted hover:text-primary transition-colors"
                 >
                   <span className="material-symbols-outlined text-[14px]">close</span>
                 </button>
@@ -575,7 +597,7 @@ export function TtsExampleCard({ providerId }) {
             <select
               value={responseFormat}
               onChange={(e) => setResponseFormat(e.target.value)}
-              className="w-full px-3 py-1.5 text-sm border border-border rounded-lg bg-background focus:outline-none focus:border-primary"
+              className="w-full min-h-[44px] sm:min-h-0 px-3 py-2 sm:py-1.5 text-sm border border-border rounded-lg bg-background focus:outline-none focus:border-primary"
             >
               {formatOptions.map((opt) => (
                 <option key={opt.value} value={opt.value}>{opt.label}</option>
@@ -589,16 +611,18 @@ export function TtsExampleCard({ providerId }) {
               <span className="text-xs font-semibold text-text-muted uppercase tracking-wider">Request</span>
               <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row sm:items-center">
                 <button
+                  type="button"
                   onClick={() => copyCurl(curlSnippet)}
-                  className="inline-flex items-center gap-1 text-xs text-text-muted hover:text-primary transition-colors"
+                  className="inline-flex min-h-[44px] sm:min-h-0 items-center justify-center sm:justify-start gap-1 text-xs text-text-muted hover:text-primary transition-colors"
                 >
                   <span className="material-symbols-outlined text-[14px]">{copiedCurl ? "check" : "content_copy"}</span>
                   {copiedCurl ? "Copied" : "Copy"}
                 </button>
                 <button
+                  type="button"
                   onClick={handleRun}
                   disabled={running || !input.trim() || !modelFull}
-                  className="flex w-full sm:w-auto items-center justify-center gap-1.5 px-3 py-1 rounded-lg bg-primary text-white text-xs font-medium hover:bg-primary/90 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                  className="flex min-h-[44px] sm:min-h-0 w-full sm:w-auto items-center justify-center gap-1.5 px-3 py-2 sm:py-1 rounded-lg bg-primary text-white text-xs font-medium hover:bg-primary/90 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   <span className="material-symbols-outlined text-[14px]" style={running ? { animation: "spin 1s linear infinite" } : undefined}>
                     play_arrow
@@ -655,69 +679,54 @@ export function TtsExampleCard({ providerId }) {
       </Card>
 
       {/* Country Picker Modal */}
-      {modalOpen && (
-        <div
-          className="fixed inset-0 z-50 flex items-end justify-center sm:items-center"
-          style={{ backgroundColor: "rgba(0,0,0,0.6)", backdropFilter: "blur(2px)" }}
-          onClick={() => setModalOpen(false)}
-        >
-          <div
-            className="border border-border rounded-xl shadow-2xl w-full max-w-md mx-4 flex flex-col max-h-[80vh]"
-            style={{ backgroundColor: "var(--color-bg)", isolation: "isolate" }}
-            onClick={(e) => e.stopPropagation()}
-          >
-            {/* Header */}
-            <div className="flex items-center justify-between px-4 py-3 border-b border-border shrink-0 rounded-t-xl">
-              <h3 className="text-sm font-semibold">Select Language</h3>
-              <button onClick={() => setModalOpen(false)} className="text-text-muted hover:text-primary transition-colors">
-                <span className="material-symbols-outlined text-[20px]">close</span>
-              </button>
-            </div>
+      <Modal
+        isOpen={modalOpen}
+        onClose={() => setModalOpen(false)}
+        title="Select Language"
+        size="md"
+      >
+        <div className="flex flex-col gap-3">
+          <input
+            autoFocus
+            value={modalSearch}
+            onChange={(e) => setModalSearch(e.target.value)}
+            placeholder="Search language..."
+            aria-label="Search language"
+            className="h-11 sm:h-9 w-full px-3 text-base sm:text-sm border border-border rounded-lg bg-bg focus:outline-none focus:border-primary"
+          />
 
-            {/* Search */}
-            <div className="px-4 py-2.5 border-b border-border shrink-0">
-              <input
-                autoFocus
-                value={modalSearch}
-                onChange={(e) => setModalSearch(e.target.value)}
-                placeholder="Search language..."
-                className="w-full px-3 py-1.5 text-sm border border-border rounded-lg bg-background focus:outline-none focus:border-primary"
-              />
-            </div>
-
-            {/* Language list */}
-            <div className="overflow-y-auto flex-1 p-2">
-              {modalError && <p className="text-xs text-red-500 px-2 py-1">{modalError}</p>}
-              {modalLoading ? (
-                <p className="text-xs text-text-muted px-2 py-3">Loading...</p>
-              ) : (
-                <div className="flex flex-col gap-0.5">
-                  {filteredLanguages.map((c) => (
-                    <button
-                      key={c.code}
-                      onClick={() => handlePickLanguage(c)}
-                      className={`flex items-center justify-between w-full px-3 py-2 rounded-lg text-left hover:bg-sidebar transition-colors ${
-                        selectedLang === c.code ? "bg-primary/10 text-primary" : ""
-                      }`}
-                    >
-                      <span className="text-sm">{c.name}</span>
-                      <div className="flex items-center gap-2 shrink-0">
-                        <span className="text-xs text-text-muted">{c.voices.length} voices</span>
-                        {selectedLang === c.code && (
-                          <span className="material-symbols-outlined text-[16px] text-primary">check</span>
-                        )}
-                      </div>
-                    </button>
-                  ))}
-                  {filteredLanguages.length === 0 && (
-                    <p className="text-xs text-text-muted px-2 py-3">No languages found.</p>
-                  )}
-                </div>
-              )}
-            </div>
+          <div className="max-h-[55dvh] overflow-y-auto custom-scrollbar">
+            {modalError && <p className="text-xs text-red-500 px-2 py-1">{modalError}</p>}
+            {modalLoading ? (
+              <p className="text-xs text-text-muted px-2 py-3">Loading...</p>
+            ) : (
+              <div className="flex flex-col gap-0.5">
+                {filteredLanguages.map((c) => (
+                  <button
+                    key={c.code}
+                    type="button"
+                    onClick={() => handlePickLanguage(c)}
+                    className={`flex items-center justify-between w-full min-h-[44px] sm:min-h-0 px-3 py-2 rounded-lg text-left hover:bg-surface-2 transition-colors ${
+                      selectedLang === c.code ? "bg-primary/10 text-primary" : ""
+                    }`}
+                  >
+                    <span className="text-sm">{c.name}</span>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <span className="text-xs text-text-muted">{c.voices.length} voices</span>
+                      {selectedLang === c.code && (
+                        <span className="material-symbols-outlined text-[16px] text-primary">check</span>
+                      )}
+                    </div>
+                  </button>
+                ))}
+                {filteredLanguages.length === 0 && (
+                  <p className="text-xs text-text-muted px-2 py-3">No languages found.</p>
+                )}
+              </div>
+            )}
           </div>
         </div>
-      )}
+      </Modal>
     </>
   );
 }

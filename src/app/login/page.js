@@ -137,36 +137,35 @@ export default function LoginPage() {
 
   const passwordAvailable = authMode === "password" || authMode === "both" || !ssoAvailable;
 
-  // Show loading state while checking password
-  if (hasPassword === null) {
-    return (
-      <div className="min-h-screen flex items-center justify-center bg-bg p-4">
-        <div className="text-center">
-          <div className="inline-block animate-spin rounded-full h-8 w-8 border-b-2 border-primary"></div>
-          <p className="text-text-muted mt-4">Loading...</p>
-        </div>
-      </div>
-    );
-  }
-
   return (
-    <div className="min-h-screen flex items-center justify-center bg-bg p-4 relative overflow-hidden">
-      {/* Faint grid background */}
+    <div className="min-h-dvh flex items-center justify-center bg-bg p-4 relative overflow-hidden">
+      {/* Faint grid background — kept mounted across loading/ready so CLS = 0 */}
       <div className="landing-grid absolute inset-0 pointer-events-none" aria-hidden="true" />
       <div className="relative z-10 w-full max-w-md">
         <div className="text-center mb-8">
           <h1 className="text-3xl font-bold text-primary mb-2">9Router</h1>
-          <p className="text-text-muted">
-            {samlAvailable
-              ? "Sign in with SAML 2.0 Single Sign-On"
-              : oidcAvailable
-              ? "Sign in with your OIDC provider to access the dashboard"
-              : "Enter your password to access the dashboard"}
+          <p className="text-text-muted min-h-[24px]">
+            {hasPassword === null
+              ? "Checking authentication…"
+              : samlAvailable
+                ? "Sign in with SAML 2.0 Single Sign-On"
+                : oidcAvailable
+                  ? "Sign in with your OIDC provider to access the dashboard"
+                  : "Enter your password to access the dashboard"}
           </p>
         </div>
 
-        <Card>
-          {mustChange ? (
+        <Card className="min-h-[212px]">
+          {hasPassword === null ? (
+            <div className="flex flex-col gap-4 py-2">
+              <div className="space-y-2">
+                <div className="h-4 w-20 rounded bg-surface-2 animate-pulse" />
+                <div className="h-10 w-full rounded-[10px] bg-surface-2 animate-pulse" />
+              </div>
+              <div className="h-10 w-full rounded-[10px] bg-surface-2 animate-pulse" />
+              <div className="h-3.5 w-40 mx-auto rounded bg-surface-2 animate-pulse mt-1" />
+            </div>
+          ) : mustChange ? (
             <form onSubmit={handleSetNewPassword} className="flex flex-col gap-4">
               <p className="text-sm text-amber-600 dark:text-amber-400 text-center">
                 Set a new password before accessing the dashboard remotely.

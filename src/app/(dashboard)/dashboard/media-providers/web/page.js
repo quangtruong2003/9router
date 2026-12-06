@@ -6,6 +6,8 @@ import { useRouter } from "next/navigation";
 import { Card, Badge, Button } from "@/shared/components";
 import ProviderIcon from "@/shared/components/ProviderIcon";
 import { AI_PROVIDERS, getProvidersByKind } from "@/shared/constants/providers";
+import { notify } from "@/store/notificationStore";
+import MediaKindSwitcher from "../MediaKindSwitcher";
 
 function getEffectiveStatus(conn) {
   const isCooldown = Object.entries(conn).some(
@@ -37,8 +39,8 @@ function ProviderCard({ provider, kind, connections }) {
   };
 
   return (
-    <Link href={`/dashboard/media-providers/${kind}/${provider.id}`} className="group">
-      <Card padding="xs" className={`h-full hover:bg-black/[0.01] dark:hover:bg-white/[0.01] transition-colors cursor-pointer ${allDisabled ? "opacity-50" : ""}`}>
+    <Link href={`/dashboard/media-providers/${kind}/${provider.id}`} className="group min-w-0">
+      <Card padding="xs" className={`h-full card-hover-lift hover:border-brand-500/35 cursor-pointer ${allDisabled ? "opacity-50" : ""}`}>
         <div className="flex min-w-0 items-center gap-3">
           <div
             className="size-8 rounded-lg flex items-center justify-center shrink-0"
@@ -55,7 +57,7 @@ function ProviderCard({ provider, kind, connections }) {
           </div>
           <div>
             <h3 className="font-semibold text-sm">{provider.name}</h3>
-            <div className="flex items-center gap-2 mt-0.5 flex-wrap">{renderStatus()}</div>
+            <div className="flex items-center gap-2 mt-0.5 flex-wrap min-h-[20px]">{renderStatus()}</div>
           </div>
         </div>
       </Card>
@@ -184,12 +186,13 @@ export default function WebProvidersPage() {
       router.push(`/dashboard/media-providers/combo/${created.id}`);
     } else {
       const err = await res.json();
-      alert(err.error || "Failed to create combo");
+      notify.error(err.error || "Failed to create combo");
     }
   };
 
   return (
-    <div className="flex flex-col gap-8">
+    <div className="flex flex-col gap-6 min-w-0">
+      <MediaKindSwitcher activeKind="web" />
       <Section
         title="Web Search" icon="search" kind="webSearch"
         providers={searchProviders} connections={connections} combos={searchCombos}

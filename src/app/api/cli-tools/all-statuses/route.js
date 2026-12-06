@@ -43,8 +43,12 @@ const STATUS_GETTERS = {
   codewhale: codewhaleGet,
 };
 
-// Batch endpoint: gather all CLI tool statuses in one round-trip
-export async function GET() {
+const CACHE_TTL_MS = 8000;
+let cachedStatuses = null;
+let cachedAt = 0;
+let inFlightPromise = null;
+
+async function collectAllStatuses() {
   const entries = await Promise.all(
     Object.entries(STATUS_GETTERS).map(async ([toolId, getter]) => {
       try {
@@ -56,5 +60,27 @@ export async function GET() {
       }
     })
   );
-  return NextResponse.json(Object.fromEntries(entries));
+  const result = Object.fromEntries(entries);
+  cachedStatuses = result;
+  cachedAt = Date.now();
+  return result;
+}
+
+// Batch endpoint: gather all CLI tool statuses in one round-trip (short TTL + single-flight)
+export async function GET(request) {
+  const fresh = request?.nextUrl?.searchParams?.get("fresh") === "1";
+  const now = Date.now();
+  if (!fresh && cachedStatuses && now - cachedAt < CACHE_TTL_MS) {
+    return NextResponse.json(cachedStatuses);
+  }
+  if (!fresh && inFlightPromise) {
+    const result = await inFlightPromise;
+    return NextResponse.json(result);
+  }
+  const promise = collectAllStatuses().finally(() => {
+    if (inFlightPromise === promise) inFlightPromise = null;
+  });
+  inFlightPromise = promise;
+  const result = await promise;
+  return NextResponse.json(result);
 }

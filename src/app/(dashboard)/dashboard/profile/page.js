@@ -1,7 +1,8 @@
 "use client";
 
-import { useState, useEffect, useRef } from "react";
-import { Card, Button, Toggle, Input } from "@/shared/components";
+import { useState, useEffect, useLayoutEffect, useRef, useSyncExternalStore } from "react";
+import Link from "next/link";
+import { Card, Button, Toggle, Input, SegmentedControl } from "@/shared/components";
 import Modal, { ConfirmModal } from "@/shared/components/Modal";
 import LanguageSwitcher from "@/shared/components/LanguageSwitcher";
 import { useTheme } from "@/shared/hooks/useTheme";
@@ -9,6 +10,9 @@ import { cn } from "@/shared/utils/cn";
 import { APP_CONFIG } from "@/shared/constants/config";
 import { LOCALE_COOKIE, normalizeLocale } from "@/i18n/config";
 import { LOCALE_FLAGS } from "@/shared/constants/locales";
+import useSettingsStore from "@/store/settingsStore";
+
+const useIsoLayoutEffect = typeof window === "undefined" ? useEffect : useLayoutEffect;
 
 function getLocaleFromCookie() {
   if (typeof document === "undefined") return "en";
@@ -19,14 +23,41 @@ function getLocaleFromCookie() {
   return normalizeLocale(value);
 }
 
+const SETTINGS_SECTIONS = [
+  { id: "general", label: "General & Backup", shortLabel: "General", icon: "tune", desc: "Theme, language & DB backup" },
+  { id: "security", label: "Security & SSO", shortLabel: "Security", icon: "shield", desc: "Password, SAML & OIDC" },
+  { id: "routing", label: "Routing Strategy", shortLabel: "Routing", icon: "route", desc: "Round robin & sticky limits" },
+  { id: "network", label: "Network & Proxy", shortLabel: "Network", icon: "wifi", desc: "Outbound proxy & bypass" },
+  { id: "system", label: "Observability & System", shortLabel: "System", icon: "monitoring", desc: "Logs, shutdown & session" },
+];
+
+const MOBILE_SETTINGS_SEGMENTS = SETTINGS_SECTIONS.map((s) => ({
+  value: s.id,
+  label: s.shortLabel,
+  icon: s.icon,
+}));
+
+const THEME_OPTIONS = [
+  { value: "light", label: "Light", icon: "light_mode" },
+  { value: "dark", label: "Dark", icon: "dark_mode" },
+  { value: "system", label: "System", icon: "contrast" },
+];
+
+const SSO_PROTOCOL_OPTIONS = [
+  { value: "saml", label: "SAML 2.0" },
+  { value: "oidc", label: "OIDC" },
+];
+
 export default function ProfilePage() {
-  const { theme, setTheme, isDark } = useTheme();
+  const { theme, setTheme } = useTheme();
+  const [activeSection, setActiveSection] = useState("general");
   const [locale, setLocale] = useState(() => getLocaleFromCookie());
   const [langOpen, setLangOpen] = useState(false);
   const [shutdownOpen, setShutdownOpen] = useState(false);
   const [isShuttingDown, setIsShuttingDown] = useState(false);
-  const [settings, setSettings] = useState({ fallbackStrategy: "fill-first" });
-  const [loading, setLoading] = useState(true);
+  const [initialSettings] = useState(() => useSettingsStore.getState().settings);
+  const [settings, setSettings] = useState(() => initialSettings || { fallbackStrategy: "fill-first" });
+  const [loading, setLoading] = useState(() => !initialSettings);
   const [passwords, setPasswords] = useState({ current: "", new: "", confirm: "" });
   const [passStatus, setPassStatus] = useState({ type: "", message: "" });
   const [passLoading, setPassLoading] = useState(false);
@@ -34,19 +65,21 @@ export default function ProfilePage() {
   const [dbStatus, setDbStatus] = useState({ type: "", message: "" });
   const [dbAuth, setDbAuth] = useState({ open: false, mode: "", password: "" });
   const pendingImportRef = useRef(null);
-  const [oidcForm, setOidcForm] = useState({
-    authMode: "password",
-    oidcIssuerUrl: "",
-    oidcClientId: "",
-    oidcScopes: "openid profile email",
-    oidcLoginLabel: "Sign in with OIDC",
-  });
+  const [oidcForm, setOidcForm] = useState(() => ({
+    authMode: initialSettings?.authMode || "password",
+    oidcIssuerUrl: initialSettings?.oidcIssuerUrl || "",
+    oidcClientId: initialSettings?.oidcClientId || "",
+    oidcScopes: initialSettings?.oidcScopes || "openid profile email",
+    oidcLoginLabel: initialSettings?.oidcLoginLabel || "Sign in with OIDC",
+  }));
   const [oidcClientSecret, setOidcClientSecret] = useState("");
   const [oidcStatus, setOidcStatus] = useState({ type: "", message: "" });
   const [oidcLoading, setOidcLoading] = useState(false);
   const [oidcTestLoading, setOidcTestLoading] = useState(false);
   const [oidcTestStatus, setOidcTestStatus] = useState({ type: "", message: "" });
-  const [oidcExpanded, setOidcExpanded] = useState(false);
+  const [oidcExpanded, setOidcExpanded] = useState(() =>
+    ["sso", "saml", "oidc", "both"].includes(initialSettings?.authMode),
+  );
 
   const origin = typeof window !== "undefined" ? window.location.origin : "";
   const oidcRedirectUri = origin ? `${origin}/api/auth/oidc/callback` : "/api/auth/oidc/callback";
@@ -54,15 +87,15 @@ export default function ProfilePage() {
   const samlMetadataUrl = origin ? `${origin}/api/auth/saml/metadata` : "/api/auth/saml/metadata";
   
   // SAML State
-  const [ssoTypeTab, setSsoTypeTab] = useState("saml");
-  const [samlForm, setSamlForm] = useState({
-    samlEntryPoint: "",
-    samlIssuer: "urn:9router:sp",
-    samlCert: "",
-    samlLoginLabel: "Sign in with SAML SSO",
-    samlAttributeEmail: "email",
-    samlAttributeName: "name",
-  });
+  const [ssoTypeTab, setSsoTypeTab] = useState(() => initialSettings?.ssoType || "saml");
+  const [samlForm, setSamlForm] = useState(() => ({
+    samlEntryPoint: initialSettings?.samlEntryPoint || "",
+    samlIssuer: initialSettings?.samlIssuer || "urn:9router:sp",
+    samlCert: initialSettings?.samlCert || "",
+    samlLoginLabel: initialSettings?.samlLoginLabel || "Sign in with SAML SSO",
+    samlAttributeEmail: initialSettings?.samlAttributeEmail || "email",
+    samlAttributeName: initialSettings?.samlAttributeName || "name",
+  }));
   const [samlStatus, setSamlStatus] = useState({ type: "", message: "" });
   const [samlLoading, setSamlLoading] = useState(false);
   const [samlTestLoading, setSamlTestLoading] = useState(false);
@@ -72,25 +105,28 @@ export default function ProfilePage() {
   const certFileRef = useRef(null);
 
   const importFileRef = useRef(null);
-  const [proxyForm, setProxyForm] = useState({
-    outboundProxyEnabled: false,
-    outboundProxyUrl: "",
-    outboundNoProxy: "",
-  });
+  const [proxyForm, setProxyForm] = useState(() => ({
+    outboundProxyEnabled: initialSettings?.outboundProxyEnabled === true,
+    outboundProxyUrl: initialSettings?.outboundProxyUrl || "",
+    outboundNoProxy: initialSettings?.outboundNoProxy || "",
+  }));
   const [proxyStatus, setProxyStatus] = useState({ type: "", message: "" });
   const [proxyLoading, setProxyLoading] = useState(false);
   const [proxyTestLoading, setProxyTestLoading] = useState(false);
 
-  const [isRemoteHost, setIsRemoteHost] = useState(false);
-  useEffect(() => {
-    if (typeof window !== "undefined")
-      setIsRemoteHost(!["localhost", "127.0.0.1", "::1"].includes(window.location.hostname));
-  }, []);
+  const isRemoteHost = useSyncExternalStore(
+    () => () => {},
+    () => !["localhost", "127.0.0.1", "::1"].includes(window.location.hostname),
+    () => false,
+  );
 
   useEffect(() => {
-    fetch("/api/settings")
-      .then((res) => res.json())
+    useSettingsStore.getState().fetchSettings()
       .then((data) => {
+        if (!data) {
+          setLoading(false);
+          return;
+        }
         setSettings(data);
         setOidcForm({
           authMode: data?.authMode || "password",
@@ -149,6 +185,7 @@ export default function ProfilePage() {
       const data = await res.json();
       if (res.ok) {
         setSettings((prev) => ({ ...prev, ...data }));
+        useSettingsStore.getState().mergeSettings(data);
         setProxyStatus({ type: "success", message: "Proxy settings applied" });
       } else {
         setProxyStatus({ type: "error", message: data.error || "Failed to update proxy settings" });
@@ -212,6 +249,7 @@ export default function ProfilePage() {
       const data = await res.json();
       if (res.ok) {
         setSettings((prev) => ({ ...prev, ...data }));
+        useSettingsStore.getState().mergeSettings(data);
         setProxyForm((prev) => ({ ...prev, outboundProxyEnabled: data?.outboundProxyEnabled === true }));
         setProxyStatus({
           type: "success",
@@ -250,6 +288,8 @@ export default function ProfilePage() {
       const data = await res.json();
 
       if (res.ok) {
+        setSettings((prev) => ({ ...prev, hasPassword: true }));
+        useSettingsStore.getState().mergeSettings({ hasPassword: true });
         setPassStatus({ type: "success", message: "Password updated successfully" });
         setPasswords({ current: "", new: "", confirm: "" });
       } else {
@@ -271,6 +311,7 @@ export default function ProfilePage() {
       });
       if (res.ok) {
         setSettings(prev => ({ ...prev, fallbackStrategy: strategy }));
+        useSettingsStore.getState().mergeSettings({ fallbackStrategy: strategy });
       }
     } catch (err) {
       console.error("Failed to update settings:", err);
@@ -286,6 +327,7 @@ export default function ProfilePage() {
       });
       if (res.ok) {
         setSettings(prev => ({ ...prev, comboStrategy: strategy }));
+        useSettingsStore.getState().mergeSettings({ comboStrategy: strategy });
       }
     } catch (err) {
       console.error("Failed to update combo strategy:", err);
@@ -304,6 +346,7 @@ export default function ProfilePage() {
       });
       if (res.ok) {
         setSettings(prev => ({ ...prev, stickyRoundRobinLimit: numLimit }));
+        useSettingsStore.getState().mergeSettings({ stickyRoundRobinLimit: numLimit });
       }
     } catch (err) {
       console.error("Failed to update sticky limit:", err);
@@ -322,6 +365,7 @@ export default function ProfilePage() {
       });
       if (res.ok) {
         setSettings(prev => ({ ...prev, comboStickyRoundRobinLimit: numLimit }));
+        useSettingsStore.getState().mergeSettings({ comboStickyRoundRobinLimit: numLimit });
       }
     } catch (err) {
       console.error("Failed to update combo sticky limit:", err);
@@ -337,6 +381,7 @@ export default function ProfilePage() {
       });
       if (res.ok) {
         setSettings(prev => ({ ...prev, requireLogin }));
+        useSettingsStore.getState().mergeSettings({ requireLogin });
       }
     } catch (err) {
       console.error("Failed to update require login:", err);
@@ -385,6 +430,7 @@ export default function ProfilePage() {
       const data = await res.json();
       if (res.ok) {
         setSettings((prev) => ({ ...prev, ...data }));
+        useSettingsStore.getState().mergeSettings(data);
         setOidcForm({
           authMode: data?.authMode || authMode,
           oidcIssuerUrl: data?.oidcIssuerUrl || issuerUrl,
@@ -449,6 +495,8 @@ export default function ProfilePage() {
         });
         return;
       }
+      setSettings((prev) => ({ ...prev, ...saved }));
+      useSettingsStore.getState().mergeSettings(saved);
 
       const res = await fetch("/api/auth/oidc/test", {
         method: "POST",
@@ -578,6 +626,7 @@ export default function ProfilePage() {
       const data = await res.json();
       if (res.ok) {
         setSettings((prev) => ({ ...prev, ...data }));
+        useSettingsStore.getState().mergeSettings(data);
         setSamlForm({
           samlEntryPoint: data?.samlEntryPoint || payload.samlEntryPoint,
           samlIssuer: data?.samlIssuer || payload.samlIssuer,
@@ -643,6 +692,7 @@ export default function ProfilePage() {
       });
       if (res.ok) {
         setSettings(prev => ({ ...prev, enableObservability: enabled }));
+        useSettingsStore.getState().mergeSettings({ enableObservability: enabled });
       }
     } catch (err) {
       console.error("Failed to update enableObservability:", err);
@@ -651,10 +701,8 @@ export default function ProfilePage() {
 
   const reloadSettings = async () => {
     try {
-      const res = await fetch("/api/settings");
-      if (!res.ok) return;
-      const data = await res.json();
-      setSettings(data);
+      const data = await useSettingsStore.getState().fetchSettings({ force: true });
+      if (data) setSettings(data);
     } catch (err) {
       console.error("Failed to reload settings:", err);
     }
@@ -763,9 +811,102 @@ export default function ProfilePage() {
     }
   };
 
+  const settingsRailRef = useRef(null);
+  const settingsIndicatorRef = useRef(null);
+  const hasMeasuredSettingsRailRef = useRef(false);
+
+  useIsoLayoutEffect(() => {
+    const rail = settingsRailRef.current;
+    const bar = settingsIndicatorRef.current;
+    if (!rail || !bar) return undefined;
+    const measure = () => {
+      const activeBtn = rail.querySelector(`[data-section-id="${activeSection}"]`);
+      if (!activeBtn) {
+        bar.style.opacity = "0";
+        return;
+      }
+      const railRect = rail.getBoundingClientRect();
+      const btnRect = activeBtn.getBoundingClientRect();
+      if (btnRect.height <= 0) {
+        bar.style.opacity = "0";
+        return;
+      }
+      const top = Math.round(btnRect.top - railRect.top + 10);
+      const height = Math.max(16, Math.round(btnRect.height - 20));
+      if (hasMeasuredSettingsRailRef.current) {
+        bar.classList.add("motion-nav-indicator");
+      } else {
+        bar.classList.remove("motion-nav-indicator");
+      }
+      bar.style.transform = `translate3d(0, ${top}px, 0) scaleY(${height / 22})`;
+      bar.style.opacity = "1";
+      hasMeasuredSettingsRailRef.current = true;
+    };
+    measure();
+    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(measure) : null;
+    if (ro) ro.observe(rail);
+    return () => ro?.disconnect();
+  }, [activeSection]);
+
   return (
-    <div className="max-w-2xl mx-auto px-4 sm:px-0">
-      <div className="flex flex-col gap-6">
+    <div className="max-w-5xl mx-auto min-w-0">
+      {/* Mobile / Tablet sliding segmented category bar */}
+      <div className="lg:hidden mb-4 min-w-0">
+        <SegmentedControl
+          options={MOBILE_SETTINGS_SEGMENTS}
+          value={activeSection}
+          onChange={setActiveSection}
+          size="sm"
+          className="w-full"
+          ariaLabel="Settings categories"
+        />
+      </div>
+
+      {/* Desktop Master–Detail Grid (Sticky Category Rail + Focused Content Pane) */}
+      <div className="grid grid-cols-1 lg:grid-cols-[232px_minmax(0,1fr)] gap-6 items-start">
+        <aside ref={settingsRailRef} aria-label="Settings categories" className="relative hidden lg:flex flex-col gap-1 sticky top-0 rounded-[14px] border border-border-subtle bg-surface/85 p-2 shadow-[var(--shadow-soft)]">
+          <span
+            ref={settingsIndicatorRef}
+            aria-hidden="true"
+            className="pointer-events-none absolute left-2 top-0 z-10 w-[3px] h-[22px] rounded-full bg-primary opacity-0 motion-reduce:transition-none"
+          />
+          {SETTINGS_SECTIONS.map((sec) => {
+            const active = activeSection === sec.id;
+            return (
+              <button
+                key={sec.id}
+                type="button"
+                data-section-id={sec.id}
+                onClick={() => setActiveSection(sec.id)}
+                className={cn(
+                  "relative flex items-start gap-2.5 w-full rounded-xl px-3 py-2.5 text-left transition-colors duration-[140ms]",
+                  active
+                    ? "bg-primary/12 text-primary"
+                    : "text-text-muted hover:bg-surface-2 hover:text-text-main"
+                )}
+              >
+                <span aria-hidden="true" className={cn("material-symbols-outlined text-[19px] mt-0.5 shrink-0", active && "fill-1")}>
+                  {sec.icon}
+                </span>
+                <div className="min-w-0 flex-1">
+                  <p className={cn("text-xs leading-tight truncate", active ? "font-semibold text-primary" : "font-medium text-text-main")}>
+                    {sec.label}
+                  </p>
+                  <p className="text-[11px] text-text-muted truncate mt-0.5">{sec.desc}</p>
+                </div>
+              </button>
+            );
+          })}
+
+          <div className="mt-2 pt-2 border-t border-border-subtle px-3 pb-1 text-[11px] text-text-muted">
+            <p className="font-medium text-text-main">{APP_CONFIG.name} v{APP_CONFIG.version}</p>
+            <p className="mt-0.5">{isRemoteHost ? "Remote Mode" : "Local Mode"}</p>
+          </div>
+        </aside>
+
+        <div key={activeSection} className="motion-route-enter flex flex-col gap-5 min-w-0">
+        {activeSection === "general" && (
+        <>
         {/* Local Mode Info */}
         <Card>
           <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 mb-4">
@@ -778,26 +919,14 @@ export default function ProfilePage() {
                 <p className="text-sm text-text-muted">Running on your machine</p>
               </div>
             </div>
-            <div className="inline-flex p-1 rounded-lg bg-black/5 dark:bg-white/5 w-full sm:w-auto">
-              {["light", "dark", "system"].map((option) => (
-                <button
-                  key={option}
-                  type="button"
-                  onClick={() => setTheme(option)}
-                  className={cn(
-                    "flex items-center justify-center gap-1 sm:gap-1.5 px-2 sm:px-3 py-1.5 rounded-md font-medium transition-all flex-1 sm:flex-initial",
-                    theme === option
-                      ? "bg-white dark:bg-white/10 text-text-main shadow-sm"
-                      : "text-text-muted hover:text-text-main"
-                  )}
-                >
-                  <span className="material-symbols-outlined text-[18px]">
-                    {option === "light" ? "light_mode" : option === "dark" ? "dark_mode" : "contrast"}
-                  </span>
-                  <span className="capitalize text-xs sm:text-sm">{option}</span>
-                </button>
-              ))}
-            </div>
+            <SegmentedControl
+              options={THEME_OPTIONS}
+              value={theme}
+              onChange={setTheme}
+              size="sm"
+              className="w-full sm:w-auto"
+              ariaLabel="Appearance theme"
+            />
           </div>
           <div className="flex flex-col gap-3 pt-4 border-t border-border">
             <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between p-3 rounded-lg bg-bg border border-border gap-2">
@@ -841,24 +970,44 @@ export default function ProfilePage() {
           </div>
         </Card>
 
-        {/* Language */}
+        {/* Language & Model Pricing */}
         <Card>
           <div className="flex items-center gap-3 mb-4">
             <div className="size-10 rounded-lg bg-blue-500/10 text-blue-500 flex items-center justify-center shrink-0">
               <span className="material-symbols-outlined text-[20px]">language</span>
             </div>
-            <h3 className="text-base sm:text-lg font-semibold">Language</h3>
+            <h3 className="text-base sm:text-lg font-semibold">Language &amp; Cost Rates</h3>
           </div>
-          <button
-            onClick={() => setLangOpen(true)}
-            className="flex items-center justify-between w-full p-3 rounded-lg bg-bg border border-border hover:border-primary/50 transition-colors"
-            data-i18n-skip="true"
-          >
-            <span className="text-sm text-text-muted">Display language</span>
-            <span className="text-2xl">{LOCALE_FLAGS[locale] || "🌐"}</span>
-          </button>
+          <div className="flex flex-col gap-2.5">
+            <button
+              type="button"
+              onClick={() => setLangOpen(true)}
+              className="flex items-center justify-between w-full min-h-[48px] p-3 rounded-lg bg-bg border border-border hover:border-primary/50 transition-colors"
+              data-i18n-skip="true"
+            >
+              <span className="text-sm text-text-muted">Display language</span>
+              <span className="text-2xl">{LOCALE_FLAGS[locale] || "🌐"}</span>
+            </button>
+            <Link
+              href="/dashboard/settings/pricing"
+              className="flex items-center justify-between w-full min-h-[48px] p-3 rounded-lg bg-bg border border-border hover:border-primary/50 transition-colors"
+            >
+              <div className="flex items-center gap-2.5 min-w-0">
+                <span aria-hidden="true" className="material-symbols-outlined text-[19px] text-primary">payments</span>
+                <div className="min-w-0">
+                  <p className="text-sm font-medium text-text-main">Model Pricing Overrides</p>
+                  <p className="text-xs text-text-muted truncate">Customize token cost rates for usage reports</p>
+                </div>
+              </div>
+              <span aria-hidden="true" className="material-symbols-outlined text-[18px] text-text-muted shrink-0">chevron_right</span>
+            </Link>
+          </div>
         </Card>
+        </>
+        )}
 
+        {activeSection === "security" && (
+        <>
         {/* Security */}
         <Card>
           <div className="flex items-center gap-3 mb-4">
@@ -961,12 +1110,22 @@ export default function ProfilePage() {
                     : "Optional SSO via Okta, Entra ID, Keycloak, or OIDC"}
               </p>
             </div>
-            <span className="material-symbols-outlined text-text-muted shrink-0">
-              {oidcExpanded ? "expand_less" : "expand_more"}
+            <span
+              aria-hidden="true"
+              className="material-symbols-outlined text-text-muted shrink-0 transition-transform duration-[180ms] ease-[var(--ease-out-expo)]"
+              style={{ transform: oidcExpanded ? "rotate(180deg)" : "rotate(0deg)" }}
+            >
+              expand_more
             </span>
           </button>
-          {oidcExpanded && (
-            <div className="flex flex-col gap-4 mt-4">
+          <div
+            className="motion-collapsible"
+            data-state={oidcExpanded ? "open" : "closed"}
+            aria-hidden={!oidcExpanded}
+            inert={!oidcExpanded || undefined}
+          >
+            <div>
+              <div className="flex flex-col gap-4 mt-4">
               <p className="text-xs sm:text-sm text-text-muted">
                 Configure enterprise Single Sign-On (SSO) for dashboard access using SAML 2.0 or OIDC.
               </p>
@@ -974,32 +1133,14 @@ export default function ProfilePage() {
               {/* SSO Protocol Switcher Tabs */}
               <div className="flex flex-col gap-2">
                 <label className="font-medium text-sm sm:text-base">SSO Protocol</label>
-                <div className="flex p-1 rounded-lg bg-black/5 dark:bg-white/5 border border-border">
-                  <button
-                    type="button"
-                    onClick={() => setSsoTypeTab("saml")}
-                    className={cn(
-                      "flex-1 py-1.5 px-3 rounded-md font-medium text-xs sm:text-sm transition-all text-center",
-                      ssoTypeTab === "saml"
-                        ? "bg-white dark:bg-white/10 text-text-main shadow-sm"
-                        : "text-text-muted hover:text-text-main"
-                    )}
-                  >
-                    SAML 2.0
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setSsoTypeTab("oidc")}
-                    className={cn(
-                      "flex-1 py-1.5 px-3 rounded-md font-medium text-xs sm:text-sm transition-all text-center",
-                      ssoTypeTab === "oidc"
-                        ? "bg-white dark:bg-white/10 text-text-main shadow-sm"
-                        : "text-text-muted hover:text-text-main"
-                    )}
-                  >
-                    OIDC
-                  </button>
-                </div>
+                <SegmentedControl
+                  options={SSO_PROTOCOL_OPTIONS}
+                  value={ssoTypeTab}
+                  onChange={setSsoTypeTab}
+                  size="sm"
+                  className="w-full"
+                  ariaLabel="SSO Protocol"
+                />
               </div>
 
               {/* Auth Mode selection */}
@@ -1080,8 +1221,14 @@ export default function ProfilePage() {
                       </span>
                     </button>
 
-                    {showSamlGuide && (
-                      <div className="p-4 border-t border-border bg-surface/30 text-xs text-text-main flex flex-col gap-3">
+                    <div
+                      className="motion-collapsible"
+                      data-state={showSamlGuide ? "open" : "closed"}
+                      aria-hidden={!showSamlGuide}
+                      inert={!showSamlGuide || undefined}
+                    >
+                      <div>
+                        <div className="p-4 border-t border-border bg-surface/30 text-xs text-text-main flex flex-col gap-3">
                         <div className="p-2.5 rounded border border-primary/20 bg-primary/5 text-primary text-xs">
                           <p className="font-semibold mb-1">🔑 Required Service Provider (SP) Values for your IdP Setup:</p>
                           <ul className="list-disc pl-4 space-y-1 font-mono text-[11px]">
@@ -1153,7 +1300,8 @@ export default function ProfilePage() {
                           </div>
                         </div>
                       </div>
-                    )}
+                      </div>
+                    </div>
                   </div>
 
                   {/* Quick Import Card */}
@@ -1431,11 +1579,15 @@ export default function ProfilePage() {
                   Password and SSO login ({settings.ssoType === "saml" ? "SAML 2.0" : "OIDC"}) are both active.
                 </p>
               )}
+              </div>
             </div>
-          )}
+          </div>
         </Card>
+        </>
+        )}
 
-        {/* Routing Preferences */}
+        {activeSection === "routing" && (
+        /* Routing Preferences */
         <Card>
           <div className="flex items-center gap-3 mb-4">
             <div className="p-2 rounded-lg bg-blue-500/10 text-blue-500 shrink-0">
@@ -1525,8 +1677,10 @@ export default function ProfilePage() {
             </p>
           </div>
         </Card>
+        )}
 
-        {/* Network */}
+        {activeSection === "network" && (
+        /* Network */
         <Card>
           <div className="flex items-center gap-3 mb-4">
             <div className="p-2 rounded-lg bg-purple-500/10 text-purple-500 shrink-0">
@@ -1597,7 +1751,10 @@ export default function ProfilePage() {
             )}
           </div>
         </Card>
+        )}
 
+        {activeSection === "system" && (
+        <>
         {/* Observability Settings */}
         <Card>
           <div className="flex items-center gap-3 mb-4">
@@ -1643,9 +1800,12 @@ export default function ProfilePage() {
         </div>
 
         {/* App Info */}
-        <div className="text-center text-xs sm:text-sm text-text-muted py-4">
+        <div className="text-center text-xs sm:text-sm text-text-muted py-4 lg:hidden">
           <p>{APP_CONFIG.name} v{APP_CONFIG.version}</p>
           <p className="mt-1">{isRemoteHost ? "Remote Mode" : "Local Mode - All data stored on your machine"}</p>
+        </div>
+        </>
+        )}
         </div>
       </div>
 

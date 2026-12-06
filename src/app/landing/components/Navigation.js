@@ -12,7 +12,7 @@ export default function Navigation() {
         {/* Logo */}
         <button
           type="button"
-          className="flex items-center gap-3 cursor-pointer bg-transparent border-none p-0"
+          className="flex min-h-[44px] items-center gap-3 cursor-pointer bg-transparent border-none p-0"
           onClick={() => router.push("/")}
           aria-label="Navigate to home"
         >
@@ -33,39 +33,54 @@ export default function Navigation() {
         </div>
 
         {/* CTA + Mobile menu */}
-        <div className="flex items-center gap-4">
-          <button 
+        <div className="flex items-center gap-3">
+          <button
+            type="button"
             onClick={() => router.push("/dashboard")}
-            className="hidden sm:flex h-9 items-center justify-center rounded-lg px-4 bg-[#f97815] hover:bg-[#e0650a] transition-all text-[#181411] text-sm font-bold shadow-[0_0_15px_rgba(249,120,21,0.4)] hover:shadow-[0_0_20px_rgba(249,120,21,0.6)]"
+            className="hidden sm:flex h-9 items-center justify-center rounded-lg px-4 bg-[#f97815] hover:bg-[#e0650a] transition-[background-color,box-shadow,transform] duration-[180ms] ease-[var(--ease-out-expo)] active:scale-[0.98] text-[#181411] text-sm font-bold shadow-[0_0_15px_rgba(249,120,21,0.4)] hover:shadow-[0_0_20px_rgba(249,120,21,0.6)]"
           >
             Get Started
           </button>
-          <button 
-            className="md:hidden text-white"
-            onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
+          <button
+            type="button"
+            aria-label={mobileMenuOpen ? "Close menu" : "Open menu"}
+            aria-expanded={mobileMenuOpen}
+            className="md:hidden flex size-11 items-center justify-center rounded-lg text-white hover:bg-white/10 transition-colors duration-[150ms]"
+            onClick={() => setMobileMenuOpen((prev) => !prev)}
           >
-            <span className="material-symbols-outlined">{mobileMenuOpen ? "close" : "menu"}</span>
+            <span aria-hidden="true" className="material-symbols-outlined">{mobileMenuOpen ? "close" : "menu"}</span>
           </button>
         </div>
       </div>
 
-      {/* Mobile menu dropdown */}
-      {mobileMenuOpen && (
-        <div className="md:hidden border-t border-[#3a2f27] bg-[#181411]/95 backdrop-blur-md">
-          <div className="flex flex-col gap-4 p-6">
-            <a className="text-gray-300 hover:text-white text-sm font-medium transition-colors" href="#features" onClick={() => setMobileMenuOpen(false)}>Features</a>
-            <a className="text-gray-300 hover:text-white text-sm font-medium transition-colors" href="#how-it-works" onClick={() => setMobileMenuOpen(false)}>How it Works</a>
-            <a className="text-gray-300 hover:text-white text-sm font-medium transition-colors" href="https://github.com/decolua/9router#readme" target="_blank" rel="noopener noreferrer">Docs</a>
-            <a className="text-gray-300 hover:text-white text-sm font-medium transition-colors" href="https://github.com/decolua/9router" target="_blank" rel="noopener noreferrer">GitHub</a>
-            <button 
-              onClick={() => router.push("/dashboard")}
-              className="h-9 rounded-lg bg-[#f97815] hover:bg-[#e0650a] text-[#181411] text-sm font-bold"
-            >
-              Get Started
-            </button>
+      {/* Mobile menu dropdown — interruptible smooth collapse */}
+      <div
+        className="motion-collapsible md:hidden"
+        data-state={mobileMenuOpen ? "open" : "closed"}
+        aria-hidden={!mobileMenuOpen}
+        inert={!mobileMenuOpen || undefined}
+      >
+        <div>
+          <div className="border-t border-[#3a2f27] bg-[#181411]/95 backdrop-blur-md">
+            <div className="flex flex-col gap-1 p-4">
+              <a className="flex min-h-[44px] items-center rounded-lg px-3 text-gray-300 hover:bg-white/5 hover:text-white text-sm font-medium transition-colors" href="#features" onClick={() => setMobileMenuOpen(false)}>Features</a>
+              <a className="flex min-h-[44px] items-center rounded-lg px-3 text-gray-300 hover:bg-white/5 hover:text-white text-sm font-medium transition-colors" href="#how-it-works" onClick={() => setMobileMenuOpen(false)}>How it Works</a>
+              <a className="flex min-h-[44px] items-center rounded-lg px-3 text-gray-300 hover:bg-white/5 hover:text-white text-sm font-medium transition-colors" href="https://github.com/decolua/9router#readme" target="_blank" rel="noopener noreferrer">Docs</a>
+              <a className="flex min-h-[44px] items-center rounded-lg px-3 text-gray-300 hover:bg-white/5 hover:text-white text-sm font-medium transition-colors" href="https://github.com/decolua/9router" target="_blank" rel="noopener noreferrer">GitHub</a>
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  router.push("/dashboard");
+                }}
+                className="mt-2 h-11 rounded-lg bg-[#f97815] hover:bg-[#e0650a] text-[#181411] text-sm font-bold transition-colors duration-[150ms]"
+              >
+                Get Started
+              </button>
+            </div>
           </div>
         </div>
-      )}
+      </div>
     </nav>
   );
 }

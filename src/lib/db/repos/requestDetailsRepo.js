@@ -159,6 +159,10 @@ export async function saveRequestDetail(detail) {
   }
 }
 
+function escapeSqlLike(value) {
+  return String(value).replace(/[\\%_]/g, (ch) => `\\${ch}`);
+}
+
 export async function getRequestDetails(filter = {}) {
   const db = await getAdapter();
   const conds = [];
@@ -166,8 +170,22 @@ export async function getRequestDetails(filter = {}) {
 
   if (filter.provider) { conds.push("provider = ?"); params.push(filter.provider); }
   if (filter.model) { conds.push("model = ?"); params.push(filter.model); }
+  if (filter.modelQuery && String(filter.modelQuery).trim()) {
+    conds.push("LOWER(model) LIKE ? ESCAPE '\\'");
+    params.push(`%${escapeSqlLike(String(filter.modelQuery).trim().toLowerCase())}%`);
+  }
   if (filter.connectionId) { conds.push("connectionId = ?"); params.push(filter.connectionId); }
-  if (filter.status) { conds.push("status = ?"); params.push(filter.status); }
+  if (filter.status) {
+    const normalizedStatus = String(filter.status).toLowerCase();
+    if (normalizedStatus === "success") {
+      conds.push("LOWER(status) IN ('success', 'ok')");
+    } else if (normalizedStatus === "error") {
+      conds.push("(status IS NOT NULL AND LOWER(status) NOT IN ('success', 'ok'))");
+    } else {
+      conds.push("status = ?");
+      params.push(filter.status);
+    }
+  }
   if (filter.startDate) { conds.push("timestamp >= ?"); params.push(new Date(filter.startDate).toISOString()); }
   if (filter.endDate) { conds.push("timestamp <= ?"); params.push(new Date(filter.endDate).toISOString()); }
 

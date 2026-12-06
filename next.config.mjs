@@ -74,6 +74,19 @@ const nextConfig = {
     };
     return config;
   },
+  // In dev mode, Turbopack dev chunk filenames are path-hashed (not content-hashed).
+  // Force no-store so browsers/proxies never hydrate stale cached chunks against new SSR HTML.
+  async headers() {
+    if (process.env.NODE_ENV !== "development") return [];
+    return [
+      {
+        source: "/_next/static/:path*",
+        headers: [
+          { key: "Cache-Control", value: "no-store, no-cache, must-revalidate, max-age=0" },
+        ],
+      },
+    ];
+  },
   async rewrites() {
     return [
       {

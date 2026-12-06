@@ -1,208 +1,334 @@
 "use client";
 
-import { useState, useEffect } from "react";
-import { getDefaultPricing, formatCost } from "open-sse/providers/pricing.js";
+import { useState, useEffect, useMemo } from "react";
+import { getDefaultPricing } from "open-sse/providers/pricing.js";
+import Modal, { ConfirmModal } from "./Modal";
+import Button from "./Button";
+import { notify } from "@/store/notificationStore";
 
-export default function PricingModal({ isOpen, onClose, onSave }) {
+const PRICING_FIELDS = [
+  { key: "input", label: "Input" },
+  { key: "output", label: "Output" },
+  { key: "cached", label: "Cached" },
+  { key: "reasoning", label: "Reasoning" },
+  { key: "cache_creation", label: "Cache Create" },
+];
+
+export default function PricingModal({ isOpen, onClose, onSave, initialSearch = "" }) {
   const [pricingData, setPricingData] = useState({});
+  const [rawInputs, setRawInputs] = useState({});
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [search, setSearch] = useState(initialSearch);
+  const [confirmResetOpen, setConfirmResetOpen] = useState(false);
+  const [prevOpen, setPrevOpen] = useState(isOpen);
+
+  if (isOpen !== prevOpen) {
+    setPrevOpen(isOpen);
+    if (isOpen) {
+      setSearch(initialSearch || "");
+      setRawInputs({});
+    }
+  }
 
   useEffect(() => {
-    if (isOpen) {
-      loadPricing();
-    }
+    if (!isOpen) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const response = await fetch("/api/pricing", { cache: "no-store" });
+        const data = response.ok ? await response.json() : getDefaultPricing();
+        if (!cancelled) setPricingData(data || getDefaultPricing());
+      } catch (error) {
+        console.error("Failed to load pricing:", error);
+        if (!cancelled) setPricingData(getDefaultPricing());
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
   }, [isOpen]);
 
-  const loadPricing = async () => {
-    setLoading(true);
-    try {
-      const response = await fetch("/api/pricing");
-      if (response.ok) {
-        const data = await response.json();
-        setPricingData(data);
-      } else {
-        // Fallback to defaults
-        const defaults = getDefaultPricing();
-        setPricingData(defaults);
-      }
-    } catch (error) {
-      console.error("Failed to load pricing:", error);
-      const defaults = getDefaultPricing();
-      setPricingData(defaults);
-    } finally {
-      setLoading(false);
-    }
-  };
+  const inputKey = (provider, model, field) => `${provider}::${model}::${field}`;
 
   const handlePricingChange = (provider, model, field, value) => {
+    const key = inputKey(provider, model, field);
+    if (value === "") {
+      setRawInputs((prev) => ({ ...prev, [key]: "" }));
+      return;
+    }
     const numValue = parseFloat(value);
-    if (isNaN(numValue) || numValue < 0) return;
+    if (Number.isNaN(numValue) || numValue < 0) return;
 
-    setPricingData(prev => {
-      const newData = { ...prev };
-      if (!newData[provider]) newData[provider] = {};
-      if (!newData[provider][model]) newData[provider][model] = {};
-      newData[provider][model][field] = numValue;
-      return newData;
+    setRawInputs((prev) => ({ ...prev, [key]: value }));
+    setPricingData((prev) => ({
+      ...prev,
+      [provider]: {
+        ...(prev[provider] || {}),
+        [model]: {
+          ...(prev[provider]?.[model] || {}),
+          [field]: numValue,
+        },
+      },
+    }));
+  };
+
+  const handlePricingBlur = (provider, model, field) => {
+    const key = inputKey(provider, model, field);
+    if (!(key in rawInputs)) return;
+    const raw = rawInputs[key];
+    const parsed = raw === "" ? 0 : parseFloat(raw);
+    const normalized = Number.isNaN(parsed) || parsed < 0 ? 0 : parsed;
+    setPricingData((prev) => ({
+      ...prev,
+      [provider]: {
+        ...(prev[provider] || {}),
+        [model]: {
+          ...(prev[provider]?.[model] || {}),
+          [field]: normalized,
+        },
+      },
+    }));
+    setRawInputs((prev) => {
+      const next = { ...prev };
+      delete next[key];
+      return next;
     });
   };
 
   const handleSave = async () => {
+    // Normalize any currently-cleared raw inputs to 0 before persisting
+    let payload = pricingData;
+    const pendingKeys = Object.keys(rawInputs);
+    if (pendingKeys.length > 0) {
+      payload = { ...pricingData };
+      for (const key of pendingKeys) {
+        const [provider, model, field] = key.split("::");
+        const parsed = rawInputs[key] === "" ? 0 : parseFloat(rawInputs[key]);
+        const normalized = Number.isNaN(parsed) || parsed < 0 ? 0 : parsed;
+        payload[provider] = {
+          ...(payload[provider] || {}),
+          [model]: {
+            ...(payload[provider]?.[model] || {}),
+            [field]: normalized,
+          },
+        };
+      }
+      setPricingData(payload);
+      setRawInputs({});
+    }
     setSaving(true);
     try {
       const response = await fetch("/api/pricing", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(pricingData)
+        body: JSON.stringify(payload),
       });
 
       if (response.ok) {
+        notify.success("Pricing rates saved");
         onSave?.();
         onClose();
       } else {
-        const error = await response.json();
-        alert(`Failed to save pricing: ${error.error}`);
+        const error = await response.json().catch(() => ({}));
+        notify.error(error.error || "Failed to save pricing");
       }
     } catch (error) {
       console.error("Failed to save pricing:", error);
-      alert("Failed to save pricing");
+      notify.error("Failed to save pricing");
     } finally {
       setSaving(false);
     }
   };
 
-  const handleReset = async () => {
-    if (!confirm("Reset all pricing to defaults? This cannot be undone.")) return;
-
+  const handleResetConfirm = async () => {
+    setConfirmResetOpen(false);
     try {
       const response = await fetch("/api/pricing", { method: "DELETE" });
       if (response.ok) {
         const defaults = getDefaultPricing();
         setPricingData(defaults);
+        setRawInputs({});
+        notify.success("Pricing reset to defaults");
+      } else {
+        notify.error("Failed to reset pricing");
       }
     } catch (error) {
       console.error("Failed to reset pricing:", error);
-      alert("Failed to reset pricing");
+      notify.error("Failed to reset pricing");
     }
   };
 
-  if (!isOpen) return null;
-
-  // Get all unique providers and models for display
-  const allProviders = Object.keys(pricingData).sort();
-  const pricingFields = ["input", "output", "cached", "reasoning", "cache_creation"];
+  const filteredProviders = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return Object.keys(pricingData)
+      .sort()
+      .map((provider) => {
+        const allModels = Object.keys(pricingData[provider] || {}).sort();
+        const models = q
+          ? allModels.filter(
+              (model) =>
+                provider.toLowerCase().includes(q) || model.toLowerCase().includes(q)
+            )
+          : allModels;
+        return { provider, models };
+      })
+      .filter((group) => group.models.length > 0);
+  }, [pricingData, search]);
 
   return (
-    <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
-      <div className="bg-bg-base border border-border rounded-lg shadow-xl max-w-6xl w-full max-h-[90vh] overflow-hidden flex flex-col">
-        {/* Header */}
-        <div className="p-4 border-b border-border flex items-center justify-between">
-          <h2 className="text-xl font-semibold">Pricing Configuration</h2>
-          <button
-            onClick={onClose}
-            className="text-text-muted hover:text-text text-2xl leading-none"
-          >
-            ×
-          </button>
-        </div>
-
-        {/* Content */}
-        <div className="flex-1 overflow-auto p-4">
-          {loading ? (
-            <div className="text-center py-8 text-text-muted">Loading pricing data...</div>
-          ) : (
-            <div className="space-y-6">
-              {/* Instructions */}
-              <div className="bg-bg-subtle border border-border rounded-lg p-3 text-sm">
-                <p className="font-medium mb-1">Pricing Rates Format</p>
-                <p className="text-text-muted">
-                  All rates are in <strong>dollars per million tokens</strong> ($/1M tokens).
-                  Example: Input rate of 2.50 means $2.50 per 1,000,000 input tokens.
+    <>
+      <Modal
+        isOpen={isOpen}
+        onClose={onClose}
+        title="Pricing Configuration"
+        size="full"
+        footer={
+          <div className="flex w-full flex-col-reverse gap-2 sm:flex-row sm:items-center sm:justify-between">
+            <Button
+              variant="danger"
+              size="sm"
+              onClick={() => setConfirmResetOpen(true)}
+              disabled={saving}
+              className="w-full sm:w-auto"
+            >
+              Reset to Defaults
+            </Button>
+            <div className="flex w-full sm:w-auto gap-2">
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={onClose}
+                disabled={saving}
+                className="flex-1 sm:flex-initial"
+              >
+                Cancel
+              </Button>
+              <Button
+                variant="primary"
+                size="sm"
+                onClick={handleSave}
+                loading={saving}
+                className="flex-1 sm:flex-initial"
+              >
+                Save Changes
+              </Button>
+            </div>
+          </div>
+        }
+      >
+        {loading ? (
+          <div className="flex flex-col items-center justify-center gap-2 py-12 text-sm text-text-muted">
+            <span aria-hidden="true" className="material-symbols-outlined text-[24px] animate-spin text-primary">
+              progress_activity
+            </span>
+            <span>Loading pricing data…</span>
+          </div>
+        ) : (
+          <div className="space-y-4">
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between rounded-xl border border-border-subtle bg-surface-2/60 p-3 text-xs sm:text-sm">
+              <div className="min-w-0">
+                <p className="font-semibold text-text-main">Rates in $/1M tokens</p>
+                <p className="text-xs text-text-muted mt-0.5">
+                  Example: <code className="font-mono text-text-main">2.50</code> = $2.50 per 1,000,000 tokens.
                 </p>
               </div>
-
-              {/* Pricing Tables */}
-              {allProviders.map(provider => {
-                const models = Object.keys(pricingData[provider]).sort();
-                return (
-                  <div key={provider} className="border border-border rounded-lg overflow-hidden">
-                    <div className="bg-bg-subtle px-4 py-2 font-semibold text-sm">
-                      {provider.toUpperCase()}
-                    </div>
-                    <div className="overflow-x-auto">
-                      <table className="w-full text-sm">
-                        <thead className="bg-bg-hover text-text-muted uppercase text-xs">
-                          <tr>
-                            <th className="px-3 py-2 text-left">Model</th>
-                            <th className="px-3 py-2 text-right">Input</th>
-                            <th className="px-3 py-2 text-right">Output</th>
-                            <th className="px-3 py-2 text-right">Cached</th>
-                            <th className="px-3 py-2 text-right">Reasoning</th>
-                            <th className="px-3 py-2 text-right">Cache Creation</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-border">
-                          {models.map(model => (
-                            <tr key={model} className="hover:bg-bg-subtle/50">
-                              <td className="px-3 py-2 font-medium">{model}</td>
-                              {pricingFields.map(field => (
-                                <td key={field} className="px-3 py-2">
-                                  <input
-                                    type="number"
-                                    step="0.01"
-                                    min="0"
-                                    value={pricingData[provider][model][field] || 0}
-                                    onChange={(e) => handlePricingChange(provider, model, field, e.target.value)}
-                                    className="w-20 px-2 py-1 text-right bg-bg-base border border-border rounded focus:outline-none focus:border-primary"
-                                  />
-                                </td>
-                              ))}
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  </div>
-                );
-              })}
-
-              {allProviders.length === 0 && (
-                <div className="text-center py-8 text-text-muted">
-                  No pricing data available
-                </div>
-              )}
+              <div className="relative w-full sm:w-64 shrink-0">
+                <span
+                  aria-hidden="true"
+                  className="material-symbols-outlined pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-[17px] text-text-muted"
+                >
+                  search
+                </span>
+                <input
+                  type="search"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  placeholder="Filter provider or model…"
+                  aria-label="Filter provider or model"
+                  className="h-11 sm:h-9 w-full rounded-lg border border-border bg-surface pl-9 pr-3 text-sm text-text-main placeholder:text-text-muted/70 focus:border-primary focus:outline-none"
+                />
+              </div>
             </div>
-          )}
-        </div>
 
-        {/* Footer */}
-        <div className="p-4 border-t border-border flex items-center justify-between gap-2">
-          <button
-            onClick={handleReset}
-            className="px-4 py-2 text-sm text-red-500 hover:bg-red-500/10 rounded border border-red-500/20 transition-colors"
-            disabled={saving}
-          >
-            Reset to Defaults
-          </button>
-          <div className="flex gap-2">
-            <button
-              onClick={onClose}
-              className="px-4 py-2 text-sm text-text-muted hover:text-text border border-border rounded transition-colors"
-              disabled={saving}
-            >
-              Cancel
-            </button>
-            <button
-              onClick={handleSave}
-              className="px-4 py-2 text-sm bg-primary text-white rounded hover:bg-primary/90 transition-colors disabled:opacity-50"
-              disabled={saving}
-            >
-              {saving ? "Saving..." : "Save Changes"}
-            </button>
+            {filteredProviders.map(({ provider, models }) => (
+              <div key={provider} className="rounded-xl border border-border-subtle overflow-hidden">
+                <div className="flex items-center justify-between bg-surface-2/80 px-3.5 py-2">
+                  <span className="font-semibold text-xs uppercase tracking-wide text-text-main">
+                    {provider}
+                  </span>
+                  <span className="text-[11px] text-text-muted tabular-nums">
+                    {models.length} model{models.length === 1 ? "" : "s"}
+                  </span>
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-xs sm:text-sm">
+                    <thead className="border-b border-border-subtle bg-surface-2/40 text-text-muted uppercase text-[11px]">
+                      <tr>
+                        <th className="px-3 py-2 text-left font-medium">Model</th>
+                        {PRICING_FIELDS.map((field) => (
+                          <th key={field.key} className="px-2.5 py-2 text-right font-medium whitespace-nowrap">
+                            {field.label}
+                          </th>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-border-subtle">
+                      {models.map((model) => (
+                        <tr key={model} className="table-row-virtual hover:bg-surface-2/40 transition-colors">
+                          <td className="px-3 py-2 font-mono text-xs font-medium text-text-main whitespace-nowrap">
+                            {model}
+                          </td>
+                          {PRICING_FIELDS.map((field) => {
+                            const key = inputKey(provider, model, field.key);
+                            const displayValue = key in rawInputs
+                              ? rawInputs[key]
+                              : (pricingData[provider]?.[model]?.[field.key] ?? 0);
+                            return (
+                              <td key={field.key} className="px-2 py-1.5 text-right">
+                                <input
+                                  type="number"
+                                  step="0.01"
+                                  min="0"
+                                  aria-label={`${provider} ${model} ${field.label}`}
+                                  value={displayValue}
+                                  onChange={(e) =>
+                                    handlePricingChange(provider, model, field.key, e.target.value)
+                                  }
+                                  onBlur={() => handlePricingBlur(provider, model, field.key)}
+                                  className="h-11 sm:h-8 w-24 sm:w-20 rounded-md border border-border bg-bg px-2 text-right font-mono text-base sm:text-xs text-text-main tabular-nums focus:border-primary focus:outline-none"
+                                />
+                              </td>
+                            );
+                          })}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            ))}
+
+            {filteredProviders.length === 0 && (
+              <div className="py-10 text-center text-sm text-text-muted">
+                {search.trim() ? `No models matching "${search.trim()}"` : "No pricing data available"}
+              </div>
+            )}
           </div>
-        </div>
-      </div>
-    </div>
+        )}
+      </Modal>
+
+      <ConfirmModal
+        isOpen={confirmResetOpen}
+        onClose={() => setConfirmResetOpen(false)}
+        onConfirm={handleResetConfirm}
+        title="Reset Pricing to Defaults"
+        message="Reset all model pricing overrides back to built-in default rates? This cannot be undone."
+        confirmText="Reset Defaults"
+        variant="danger"
+      />
+    </>
   );
 }

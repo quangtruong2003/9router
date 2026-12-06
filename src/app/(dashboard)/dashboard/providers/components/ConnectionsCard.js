@@ -4,6 +4,7 @@ import { useState, useEffect, useCallback, useRef } from "react";
 import { getStatusVariant as getConnectionStatusVariant } from "@/shared/utils/connectionStatus";
 import PropTypes from "prop-types";
 import { Card, Badge, Button, Modal, Select, Toggle, EditConnectionModal, ConfirmModal } from "@/shared/components";
+import useSettingsStore from "@/store/settingsStore";
 import WebLoginButton from "./WebLoginButton";
 
 // ── CooldownTimer ──────────────────────────────────────────────
@@ -294,6 +295,23 @@ AddApiKeyModal.propTypes = {
   onClose: PropTypes.func.isRequired,
 };
 
+async function loadConnectionsCardData(providerId) {
+  const [connRes, proxyRes, settingsData] = await Promise.all([
+    fetch("/api/providers", { cache: "no-store" }),
+    fetch("/api/proxy-pools?isActive=true", { cache: "no-store" }),
+    useSettingsStore.getState().fetchSettings().then((d) => d || {}),
+  ]);
+  const connData = await connRes.json();
+  const proxyData = await proxyRes.json();
+  const override = (settingsData.providerStrategies || {})[providerId] || {};
+  return {
+    connections: connRes.ok ? (connData.connections || []).filter((c) => c.provider === providerId) : null,
+    proxyPools: proxyRes.ok ? (proxyData.proxyPools || []) : null,
+    providerStrategy: override.fallbackStrategy || null,
+    providerStickyLimit: override.stickyRoundRobinLimit != null ? String(override.stickyRoundRobinLimit) : "1",
+  };
+}
+
 // ── ConnectionsCard ────────────────────────────────────────────
 // Self-contained card: fetches, displays and manages all connections for a provider.
 export default function ConnectionsCard({ providerId, isOAuth, loginProviderId = null }) {
@@ -309,29 +327,33 @@ export default function ConnectionsCard({ providerId, isOAuth, loginProviderId =
 
   const fetch_ = useCallback(async () => {
     try {
-      const [connRes, proxyRes, settingsRes] = await Promise.all([
-        fetch("/api/providers", { cache: "no-store" }),
-        fetch("/api/proxy-pools?isActive=true", { cache: "no-store" }),
-        fetch("/api/settings", { cache: "no-store" }),
-      ]);
-      const connData = await connRes.json();
-      const proxyData = await proxyRes.json();
-      const settingsData = settingsRes.ok ? await settingsRes.json() : {};
-      if (connRes.ok) setConnections((connData.connections || []).filter((c) => c.provider === providerId));
-      if (proxyRes.ok) setProxyPools(proxyData.proxyPools || []);
-      const override = (settingsData.providerStrategies || {})[providerId] || {};
-      setProviderStrategy(override.fallbackStrategy || null);
-      setProviderStickyLimit(override.stickyRoundRobinLimit != null ? String(override.stickyRoundRobinLimit) : "1");
+      const data = await loadConnectionsCardData(providerId);
+      if (data.connections !== null) setConnections(data.connections);
+      if (data.proxyPools !== null) setProxyPools(data.proxyPools);
+      setProviderStrategy(data.providerStrategy);
+      setProviderStickyLimit(data.providerStickyLimit);
     } catch (e) { console.log("ConnectionsCard fetch error:", e); }
     finally { setLoading(false); }
   }, [providerId]);
 
-  useEffect(() => { fetch_(); }, [fetch_]);
+  useEffect(() => {
+    let cancelled = false;
+    loadConnectionsCardData(providerId)
+      .then((data) => {
+        if (cancelled) return;
+        if (data.connections !== null) setConnections(data.connections);
+        if (data.proxyPools !== null) setProxyPools(data.proxyPools);
+        setProviderStrategy(data.providerStrategy);
+        setProviderStickyLimit(data.providerStickyLimit);
+      })
+      .catch((e) => { console.log("ConnectionsCard fetch error:", e); })
+      .finally(() => { if (!cancelled) setLoading(false); });
+    return () => { cancelled = true; };
+  }, [providerId]);
 
   const saveStrategy = async (strategy, stickyLimit) => {
     try {
-      const res = await fetch("/api/settings", { cache: "no-store" });
-      const data = res.ok ? await res.json() : {};
+      const data = (await useSettingsStore.getState().fetchSettings({ force: true })) || {};
       const current = data.providerStrategies || {};
       const override = {};
       if (strategy) override.fallbackStrategy = strategy;
@@ -339,7 +361,7 @@ export default function ConnectionsCard({ providerId, isOAuth, loginProviderId =
       const updated = { ...current };
       if (Object.keys(override).length === 0) delete updated[providerId];
       else updated[providerId] = override;
-      await fetch("/api/settings", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ providerStrategies: updated }) });
+      await useSettingsStore.getState().patchSettings({ providerStrategies: updated });
     } catch (e) { console.log("saveStrategy error:", e); }
   };
 

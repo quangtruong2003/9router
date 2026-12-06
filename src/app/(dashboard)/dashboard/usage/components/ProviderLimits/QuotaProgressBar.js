@@ -102,8 +102,8 @@ export default function QuotaProgressBar({
       {!unlimited && (
         <div className={cn("h-2 rounded-full overflow-hidden", colors.bgLight)}>
           <div
-            className={cn("h-full transition-all duration-300", colors.bg)}
-            style={{ width: `${Math.min(remaining, 100)}%` }}
+            className={cn("h-full w-full origin-left transition-transform duration-[220ms] ease-[var(--ease-out-expo)]", colors.bg)}
+            style={{ transform: `scaleX(${Math.max(0, Math.min(remaining, 100)) / 100})` }}
           />
         </div>
       )}

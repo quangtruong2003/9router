@@ -48,6 +48,7 @@
 
   /* Status */
   --color-danger: #cf222e;
+  --color-error: var(--color-danger);
   --color-success: #10B981;
   --color-warning: #F59E0B;
   --color-info: #3B82F6;
@@ -55,6 +56,20 @@
   /* Radius */
   --radius-brand: 10px;
   --radius-brand-lg: 14px;
+
+  /* Motion tokens — unified physics (ease-out only, exit always faster than enter) */
+  --ease-out-expo: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-in-out-ui: cubic-bezier(0.77, 0, 0.175, 1);
+  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+  --duration-instant: 100ms;
+  --duration-micro: 140ms;
+  --duration-enter: 210ms;
+  --duration-exit: 150ms;
+  --duration-sheet: 250ms;
+  --duration-sheet-exit: 180ms;
+
+  /* Safe-area & layout rhythm */
+  --mobile-nav-height: 60px;
 
   /* Shadows */
   --shadow-soft: 0 1px 2px 0 rgba(0,0,0,0.04);
@@ -102,6 +117,7 @@
   --color-text-subtle: #6b7280;
 
   --color-danger: #ef4444;
+  --color-error: var(--color-danger);
   --color-success: #22c55e;
   --color-warning: #fbbf24;
   --color-info: #60a5fa;
@@ -166,6 +182,7 @@ select {
   --color-text-subtle: var(--color-text-subtle);
   --color-accent: var(--color-brand-500);
   --color-danger: var(--color-danger);
+  --color-error: var(--color-error);
   --color-success: var(--color-success);
   --color-warning: var(--color-warning);
   --color-info: var(--color-info);
@@ -196,7 +213,7 @@ select {
   --shadow-focus: var(--shadow-focus);
 
   /* Font - Inter primary, Apple system fallback */
-  --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'SF Pro Display', system-ui, sans-serif;
+  --font-sans: var(--font-inter), 'Inter', -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'SF Pro Display', system-ui, sans-serif;
 }
 
 /* Base */
@@ -328,16 +345,21 @@ input, textarea {
 .traffic-light.yellow { background: #FFBD2E; }
 .traffic-light.green { background: #27C93F; }
 
-/* Material Symbols */
+/* Material Symbols — lock 1em x 1em box pre-font-load so ligature text never triggers CLS */
 .material-symbols-outlined {
   font-family: 'Material Symbols Outlined', sans-serif;
   font-weight: normal;
   font-style: normal;
   font-size: 24px;
   line-height: 1;
+  width: 1em;
+  height: 1em;
+  overflow: hidden;
+  flex-shrink: 0;
   letter-spacing: normal;
   text-transform: none;
   display: inline-block;
+  vertical-align: middle;
   white-space: nowrap;
   word-wrap: normal;
   direction: ltr;
@@ -398,20 +420,261 @@ button:disabled,
 .animate-border-glow { animation: border-glow 2s ease-in-out infinite; }
 
 @keyframes slideInFromRight {
-  from { transform: translateX(100%); opacity: 0; }
-  to { transform: translateX(0); opacity: 1; }
+  from { transform: translate3d(100%, 0, 0); opacity: 0; }
+  to { transform: translate3d(0, 0, 0); opacity: 1; }
 }
 @keyframes fadeIn {
   from { opacity: 0; }
   to { opacity: 1; }
 }
 @keyframes slideInFromTop {
-  from { transform: translateY(-10px); opacity: 0; }
-  to { transform: translateY(0); opacity: 1; }
+  from { transform: translate3d(0, -8px, 0); opacity: 0; }
+  to { transform: translate3d(0, 0, 0); opacity: 1; }
 }
-.slide-in-right { animation: slideInFromRight 0.25s cubic-bezier(0.22, 1, 0.36, 1) forwards; }
-.fade-in { animation: fadeIn 0.2s ease-out forwards; }
-.slide-in-top { animation: slideInFromTop 0.18s cubic-bezier(0.22, 1, 0.36, 1) forwards; }
+@keyframes routeEnter {
+  from { opacity: 0; transform: translate3d(0, 5px, 0); }
+  to { opacity: 1; transform: none; }
+}
+.slide-in-right { animation: slideInFromRight var(--duration-sheet) var(--ease-drawer) both; }
+.fade-in { animation: fadeIn var(--duration-enter) var(--ease-out-expo) both; }
+.slide-in-top { animation: slideInFromTop var(--duration-enter) var(--ease-out-expo) both; }
+/* Use backwards (not both/forwards) so transform never lingers as a containing block for position:fixed */
+.motion-route-enter { animation: routeEnter 180ms var(--ease-out-expo) backwards; }
+
+/* Pre-paint Desktop Sidebar width — eliminates reload CLS when collapsed rail is persisted */
+.desktop-sidebar-rail {
+  width: 248px;
+}
+html.sidebar-collapsed .desktop-sidebar-rail,
+.desktop-sidebar-rail[data-collapsed="true"] {
+  width: 68px;
+}
+
+/* ============================================================
+   State-driven, interruptible GPU transitions (transform + opacity only)
+   Exit transitions are intentionally faster than enter transitions.
+   ============================================================ */
+.motion-backdrop {
+  opacity: 0;
+  transition: opacity var(--duration-exit) var(--ease-out-expo);
+}
+.motion-backdrop[data-state="open"] {
+  opacity: 1;
+  transition-duration: var(--duration-enter);
+}
+
+/* Modal: bottom sheet on mobile, centered scale-in on sm+ */
+.motion-modal {
+  opacity: 0;
+  transform: translate3d(0, 28px, 0);
+  transition:
+    transform var(--duration-sheet-exit) var(--ease-out-expo),
+    opacity var(--duration-exit) var(--ease-out-expo);
+}
+.motion-modal[data-state="open"] {
+  opacity: 1;
+  transform: translate3d(0, 0, 0);
+  transition:
+    transform var(--duration-sheet) var(--ease-drawer),
+    opacity var(--duration-enter) var(--ease-out-expo);
+}
+@media (min-width: 640px) {
+  .motion-modal {
+    transform: translate3d(0, 8px, 0) scale(0.96);
+    transition:
+      transform var(--duration-exit) var(--ease-out-expo),
+      opacity var(--duration-exit) var(--ease-out-expo);
+  }
+  .motion-modal[data-state="open"] {
+    transform: translate3d(0, 0, 0) scale(1);
+    transition:
+      transform var(--duration-enter) var(--ease-out-expo),
+      opacity var(--duration-enter) var(--ease-out-expo);
+  }
+}
+
+/* Responsive Drawer: bottom sheet on mobile (<768px), right inspector on md+ */
+.motion-drawer {
+  opacity: 0.96;
+  transform: translate3d(0, 100%, 0);
+  transition:
+    transform var(--duration-sheet-exit) var(--ease-out-expo),
+    opacity var(--duration-exit) var(--ease-out-expo);
+}
+.motion-drawer[data-state="open"] {
+  opacity: 1;
+  transform: translate3d(0, 0, 0);
+  transition:
+    transform var(--duration-sheet) var(--ease-drawer),
+    opacity var(--duration-enter) var(--ease-out-expo);
+}
+@media (min-width: 768px) {
+  .motion-drawer {
+    transform: translate3d(100%, 0, 0);
+  }
+  .motion-drawer[data-state="open"] {
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+/* Bottom Sheet (mobile nav / mobile action sheets) */
+.motion-sheet {
+  transform: translate3d(0, 100%, 0);
+  transition: transform var(--duration-sheet-exit) var(--ease-out-expo);
+}
+.motion-sheet[data-state="open"] {
+  transform: translate3d(0, 0, 0);
+  transition: transform var(--duration-sheet) var(--ease-drawer);
+}
+
+/* Trigger-anchored popover */
+.motion-popover {
+  opacity: 0;
+  transform: translate3d(0, -4px, 0) scale(0.96);
+  transition:
+    transform var(--duration-instant) var(--ease-out-expo),
+    opacity var(--duration-instant) var(--ease-out-expo);
+}
+.motion-popover[data-state="open"] {
+  opacity: 1;
+  transform: translate3d(0, 0, 0) scale(1);
+  transition:
+    transform var(--duration-micro) var(--ease-out-expo),
+    opacity var(--duration-micro) var(--ease-out-expo);
+}
+
+/* Smooth CSS grid-row collapsible disclosure; hides from tab order when closed */
+.motion-collapsible {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  visibility: hidden;
+  transition:
+    grid-template-rows var(--duration-exit) var(--ease-out-expo),
+    opacity var(--duration-exit) var(--ease-out-expo),
+    visibility 0ms linear var(--duration-exit);
+}
+.motion-collapsible[data-state="open"] {
+  grid-template-rows: 1fr;
+  opacity: 1;
+  visibility: visible;
+  transition:
+    grid-template-rows var(--duration-enter) var(--ease-out-expo),
+    opacity var(--duration-enter) var(--ease-out-expo),
+    visibility 0ms linear 0ms;
+}
+.motion-collapsible > div {
+  overflow: hidden;
+  min-height: 0;
+}
+
+/* Sliding segmented indicator (composited transform / clip-path only — zero width/layout reflow) */
+.motion-indicator {
+  transition:
+    transform var(--duration-enter) var(--ease-out-expo),
+    opacity var(--duration-micro) var(--ease-out-expo);
+}
+.motion-clip-indicator {
+  transition:
+    clip-path var(--duration-enter) var(--ease-out-expo),
+    opacity var(--duration-micro) var(--ease-out-expo);
+}
+
+/* Sliding vertical active pill for Desktop Sidebar & Master-Detail rails (transform + opacity only) */
+.motion-nav-indicator {
+  transition:
+    transform var(--duration-enter) var(--ease-out-expo),
+    opacity var(--duration-micro) var(--ease-out-expo);
+  transform-origin: top center;
+}
+
+/* Interruptible Toast notification enter/exit (exit faster than enter) */
+.motion-toast {
+  opacity: 0;
+  transform: translate3d(0, -10px, 0) scale(0.97);
+  transition:
+    transform var(--duration-exit) var(--ease-out-expo),
+    opacity var(--duration-exit) var(--ease-out-expo);
+}
+.motion-toast[data-state="open"] {
+  opacity: 1;
+  transform: translate3d(0, 0, 0) scale(1);
+  transition:
+    transform var(--duration-enter) var(--ease-out-expo),
+    opacity var(--duration-enter) var(--ease-out-expo);
+}
+
+/* Crisp GPU tooltip reveal */
+@keyframes tooltipIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+.motion-tooltip {
+  animation: tooltipIn var(--duration-instant) var(--ease-out-expo) backwards;
+}
+
+/* GPU-composited indeterminate route-progress bar (transform only) */
+@keyframes navProgressSlide {
+  0% { transform: translate3d(-100%, 0, 0) scaleX(0.35); }
+  50% { transform: translate3d(20%, 0, 0) scaleX(0.65); }
+  100% { transform: translate3d(115%, 0, 0) scaleX(0.35); }
+}
+.motion-nav-progress {
+  animation: navProgressSlide 1.05s var(--ease-out-expo) infinite;
+  will-change: transform;
+}
+
+/* Virtualized off-screen rendering for dense logs, tables & provider grids */
+.log-row-virtual {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 22px;
+}
+.table-row-virtual {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 52px;
+}
+.provider-card-virtual {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 66px;
+}
+
+/* Sticky scroll offset so anchored/focused items clear sticky chrome */
+#dashboard-scroll {
+  scroll-padding-top: 20px;
+}
+
+/* Touch ergonomics: prevent iOS Safari zoom on <16px inputs on mobile */
+@media (max-width: 639px) {
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+  select,
+  textarea {
+    font-size: max(16px, 1em);
+  }
+}
+
+/* Hover-gating: disable sticky hover effects on touch devices */
+.hover-reveal {
+  opacity: 1;
+}
+@media (hover: hover) and (pointer: fine) {
+  .hover-reveal {
+    opacity: 0;
+    transition: opacity var(--duration-micro) var(--ease-out-expo);
+  }
+  .group:hover .hover-reveal,
+  .group:focus-within .hover-reveal {
+    opacity: 1;
+  }
+  .card-hover-lift {
+    transition:
+      transform var(--duration-micro) var(--ease-out-expo),
+      border-color var(--duration-micro) ease,
+      box-shadow var(--duration-micro) ease;
+  }
+  .card-hover-lift:hover {
+    transform: translate3d(0, -1px, 0);
+  }
+}
 
 @keyframes pulseGlow {
   0%, 100% { opacity: 0.4; transform: scale(1); }
@@ -551,12 +814,21 @@ button:disabled,
   border-bottom: 1px solid var(--color-border);
 }
 
+@media (max-width: 639px) {
+  .react-flow-controls-custom button {
+    width: 44px;
+    height: 44px;
+  }
+}
+
 .react-flow-controls-custom button:last-child {
   border-bottom: 0;
 }
 
-.react-flow-controls-custom button:hover {
-  background: var(--color-bg-alt);
+@media (hover: hover) and (pointer: fine) {
+  .react-flow-controls-custom button:hover {
+    background: var(--color-bg-alt);
+  }
 }
 
 /* Changelog markdown body */
@@ -601,4 +873,49 @@ button:disabled,
   border: none;
   border-top: 1px solid var(--color-border);
   margin: 1.5rem 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-pulse,
+  .animate-border-glow,
+  .animate-pulse-glow,
+  .btn-cta,
+  .btn-cta::before,
+  .slide-in-right,
+  .fade-in,
+  .slide-in-top,
+  .motion-route-enter,
+  .topology-router-core,
+  .topology-router-icon,
+  .topology-router-label,
+  .topology-edge-kame,
+  .topology-edge-halo,
+  .topology-edge-plasma {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+  }
+
+  /* Keep gentle opacity feedback, remove position/scale movement */
+  .motion-modal,
+  .motion-drawer,
+  .motion-sheet,
+  .motion-popover,
+  .motion-toast {
+    transform: none !important;
+    transition: opacity 90ms ease-out !important;
+  }
+  .motion-backdrop,
+  .motion-indicator,
+  .motion-clip-indicator,
+  .motion-nav-indicator,
+  .motion-collapsible {
+    transition-duration: 90ms !important;
+  }
+  .motion-tooltip,
+  .motion-nav-progress {
+    animation-duration: 0.01ms !important;
+  }
+  .card-hover-lift:hover {
+    transform: none !important;
+  }
 }

@@ -6,6 +6,8 @@ import { useEffect, useState } from "react";
 import { Card, Badge, Button, Toggle, AddCustomEmbeddingModal } from "@/shared/components";
 import ProviderIcon from "@/shared/components/ProviderIcon";
 import { MEDIA_PROVIDER_KINDS, AI_PROVIDERS, getProvidersByKind } from "@/shared/constants/providers";
+import { notify } from "@/store/notificationStore";
+import MediaKindSwitcher from "../MediaKindSwitcher";
 
 // Kinds that support combos (currently disabled for image/tts — temporarily hidden).
 // webSearch/webFetch handled by /web page.
@@ -49,10 +51,10 @@ function MediaProviderCard({ provider, kind, connections, isCustom, onToggle }) 
   };
 
   return (
-    <Link href={`/dashboard/media-providers/${kind}/${provider.id}`} className="group">
+    <Link href={`/dashboard/media-providers/${kind}/${provider.id}`} className="group min-w-0">
       <Card
         padding="xs"
-        className={`h-full hover:bg-black/[0.01] dark:hover:bg-white/[0.01] transition-colors cursor-pointer ${allDisabled ? "opacity-50" : ""}`}
+        className={`h-full card-hover-lift hover:border-brand-500/35 cursor-pointer ${allDisabled ? "opacity-50" : ""}`}
       >
         <div className="flex min-w-0 items-center justify-between gap-3">
           <div className="flex min-w-0 items-center gap-3">
@@ -71,7 +73,7 @@ function MediaProviderCard({ provider, kind, connections, isCustom, onToggle }) 
             </div>
             <div className="min-w-0">
               <h3 className="font-semibold text-sm">{provider.name}</h3>
-              <div className="flex items-center gap-2 mt-0.5 flex-wrap">
+              <div className="flex items-center gap-2 mt-0.5 flex-wrap min-h-[20px]">
                 {isCustom && <Badge variant="default" size="sm">Custom</Badge>}
                 {renderStatus()}
               </div>
@@ -79,7 +81,7 @@ function MediaProviderCard({ provider, kind, connections, isCustom, onToggle }) 
           </div>
           {total > 0 && (
             <div
-              className="shrink-0 opacity-100 transition-opacity sm:opacity-0 sm:group-hover:opacity-100"
+              className="shrink-0 hover-reveal"
               onClick={handleToggleClick}
             >
               <Toggle
@@ -223,24 +225,27 @@ export default function MediaProviderKindPage() {
       router.push(`/dashboard/media-providers/combo/${created.id}`);
     } else {
       const err = await res.json();
-      alert(err.error || "Failed to create combo");
+      notify.error(err.error || "Failed to create combo");
     }
   };
 
   return (
-    <div className="flex flex-col gap-6">
-      {(isEmbedding || supportsCombo) && (
-        <div className="flex items-center justify-end gap-2">
-          {supportsCombo && (
-            <Button size="sm" icon="add" onClick={handleCreateCombo}>Create Combo</Button>
-          )}
-          {isEmbedding && (
-            <Button size="sm" icon="add" onClick={() => setShowAddCustomEmbedding(true)}>
-              Add Custom Embedding
-            </Button>
-          )}
-        </div>
-      )}
+    <div className="flex flex-col gap-5 min-w-0">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between min-w-0">
+        <MediaKindSwitcher activeKind={kind} />
+        {(isEmbedding || supportsCombo) && (
+          <div className="flex items-center justify-end gap-2 shrink-0">
+            {supportsCombo && (
+              <Button size="sm" icon="add" onClick={handleCreateCombo}>Create Combo</Button>
+            )}
+            {isEmbedding && (
+              <Button size="sm" icon="add" onClick={() => setShowAddCustomEmbedding(true)}>
+                Add Custom Embedding
+              </Button>
+            )}
+          </div>
+        )}
+      </div>
 
       {supportsCombo && kindCombos.length > 0 && (
         <ComboList combos={kindCombos} />

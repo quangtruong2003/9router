@@ -1,11 +1,13 @@
 "use client";
 
 import { useParams, notFound, useRouter } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { Card, Button, Input, Toggle, ModelSelectModal } from "@/shared/components";
 import ProviderIcon from "@/shared/components/ProviderIcon";
 import { AI_PROVIDERS, MEDIA_PROVIDER_KINDS } from "@/shared/constants/providers";
+import useSettingsStore from "@/store/settingsStore";
+import { notify } from "@/store/notificationStore";
 
 // Parse "providerId/model" or just "providerId" → { providerId, model }
 function parseModelEntry(entry) {
@@ -44,6 +46,77 @@ function getListingHref(kind) {
   return `/dashboard/media-providers/${kind}`;
 }
 
+// Mask large b64_json strings to keep JSON view readable
+function maskB64(obj) {
+  if (!obj || typeof obj !== "object") return obj;
+  if (Array.isArray(obj)) return obj.map(maskB64);
+  const out = {};
+  for (const [k, v] of Object.entries(obj)) {
+    out[k] = (k === "b64_json" && typeof v === "string" && v.length > 100)
+      ? `<${v.length} chars base64>`
+      : maskB64(v);
+  }
+  return out;
+}
+
+async function runComboTestRequest({ kind, name, apiKey }) {
+  const start = Date.now();
+  const path = EXAMPLE_PATHS[kind];
+  const body = EXAMPLE_BODIES[kind](name);
+  const headers = { "Content-Type": "application/json" };
+  if (apiKey) headers["Authorization"] = `Bearer ${apiKey}`;
+  const res = await fetch(`/api${path}`, { method: "POST", headers, body: JSON.stringify(body) });
+  const latencyMs = Date.now() - start;
+  if (!res.ok) {
+    const d = await res.json().catch(() => ({}));
+    return {
+      error: d?.error?.message || d?.error || `HTTP ${res.status}`,
+      result: { json: JSON.stringify(d, null, 2), latencyMs },
+    };
+  }
+  const ctype = res.headers.get("content-type") || "";
+  if (ctype.startsWith("image/")) {
+    const blob = await res.blob();
+    return { error: "", result: { imageUrl: URL.createObjectURL(blob), latencyMs } };
+  }
+  if (ctype.startsWith("audio/") || ctype === "application/octet-stream") {
+    const blob = await res.blob();
+    return { error: "", result: { audioUrl: URL.createObjectURL(blob), latencyMs } };
+  }
+  const data = await res.json();
+  const first = data?.data?.[0];
+  const imageUrl = first?.b64_json
+    ? `data:image/png;base64,${first.b64_json}`
+    : (first?.url || "");
+  return { error: "", result: { json: JSON.stringify(maskB64(data), null, 2), imageUrl, latencyMs } };
+}
+
+async function loadComboDetailData(id) {
+  const [comboRes, settingsData, logsRes, keysRes, connsRes, aliasesRes] = await Promise.all([
+    fetch(`/api/combos/${id}`, { cache: "no-store" }),
+    useSettingsStore.getState().fetchSettings().then((d) => d || {}),
+    fetch("/api/usage/logs", { cache: "no-store" }),
+    fetch("/api/keys", { cache: "no-store" }),
+    fetch("/api/providers", { cache: "no-store" }),
+    fetch("/api/models/alias", { cache: "no-store" }),
+  ]);
+  const aliases = aliasesRes.ok ? ((await aliasesRes.json()).aliases || {}) : null;
+  const apiKey = keysRes.ok
+    ? (((await keysRes.json()).keys || []).find((x) => x.isActive !== false)?.key || "")
+    : null;
+  const connections = connsRes.ok
+    ? (((await connsRes.json()).connections || []).filter((x) => x.isActive !== false))
+    : null;
+  if (!comboRes.ok) {
+    return { aliases, apiKey, connections, combo: null, roundRobin: false, logs: [] };
+  }
+  const combo = await comboRes.json();
+  const roundRobin = settingsData.comboStrategies?.[combo.name]?.fallbackStrategy === "round-robin";
+  const allLogs = logsRes.ok ? await logsRes.json() : [];
+  const logs = allLogs.filter((l) => typeof l === "string" && l.includes(combo.name)).slice(0, 50);
+  return { aliases, apiKey, connections, combo, roundRobin, logs };
+}
+
 export default function ComboDetailPage() {
   const { id } = useParams();
   const router = useRouter();
@@ -61,38 +134,50 @@ export default function ComboDetailPage() {
   const [apiKey, setApiKey] = useState("");
   const [connections, setConnections] = useState([]);
   const [modelAliases, setModelAliases] = useState({});
+  const blobUrlsRef = useRef([]);
 
-  const fetchAll = async () => {
+  const applyLoadedData = useCallback((data) => {
+    if (data.aliases !== null) setModelAliases(data.aliases);
+    if (data.apiKey !== null) setApiKey(data.apiKey);
+    if (data.connections !== null) setConnections(data.connections);
+    if (!data.combo) {
+      setCombo(null);
+      return;
+    }
+    setCombo(data.combo);
+    setName(data.combo.name);
+    setProviders(data.combo.models || []);
+    setRoundRobin(data.roundRobin);
+    setLogs(data.logs);
+  }, []);
+
+  const fetchAll = useCallback(async () => {
     try {
-      const [comboRes, settingsRes, logsRes, keysRes, connsRes, aliasesRes] = await Promise.all([
-        fetch(`/api/combos/${id}`, { cache: "no-store" }),
-        fetch("/api/settings", { cache: "no-store" }),
-        fetch("/api/usage/logs", { cache: "no-store" }),
-        fetch("/api/keys", { cache: "no-store" }),
-        fetch("/api/providers", { cache: "no-store" }),
-        fetch("/api/models/alias", { cache: "no-store" }),
-      ]);
-      if (aliasesRes.ok) setModelAliases((await aliasesRes.json()).aliases || {});
-      if (keysRes.ok) {
-        const k = await keysRes.json();
-        setApiKey((k.keys || []).find((x) => x.isActive !== false)?.key || "");
-      }
-      if (connsRes.ok) setConnections(((await connsRes.json()).connections || []).filter((x) => x.isActive !== false));
-      if (!comboRes.ok) { setCombo(null); setLoading(false); return; }
-      const c = await comboRes.json();
-      setCombo(c);
-      setName(c.name);
-      setProviders(c.models || []);
-      const s = settingsRes.ok ? await settingsRes.json() : {};
-      setRoundRobin(s.comboStrategies?.[c.name]?.fallbackStrategy === "round-robin");
-      const allLogs = logsRes.ok ? await logsRes.json() : [];
-      setLogs(allLogs.filter((l) => typeof l === "string" && l.includes(c.name)).slice(0, 50));
+      const data = await loadComboDetailData(id);
+      applyLoadedData(data);
     } catch { /* noop */ }
     setLoading(false);
-  };
+  }, [id, applyLoadedData]);
 
-  // eslint-disable-next-line react-hooks/set-state-in-effect
-  useEffect(() => { fetchAll(); }, [id]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    let cancelled = false;
+    loadComboDetailData(id)
+      .then((data) => {
+        if (!cancelled) applyLoadedData(data);
+      })
+      .catch(() => { /* noop */ })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => { cancelled = true; };
+  }, [id, applyLoadedData]);
+
+  useEffect(() => () => {
+    for (const url of blobUrlsRef.current) {
+      try { URL.revokeObjectURL(url); } catch {}
+    }
+    blobUrlsRef.current = [];
+  }, []);
 
   const validateName = (v) => {
     if (!v.trim()) { setNameError("Name is required"); return false; }
@@ -107,7 +192,7 @@ export default function ComboDetailPage() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(patch),
     });
-    if (!res.ok) { const err = await res.json(); alert(err.error || "Failed to save"); return false; }
+    if (!res.ok) { const err = await res.json(); notify.error(err.error || "Failed to save"); return false; }
     return true;
   };
 
@@ -151,16 +236,11 @@ export default function ComboDetailPage() {
 
   const handleToggleRoundRobin = async (enabled) => {
     setRoundRobin(enabled);
-    const settingsRes = await fetch("/api/settings", { cache: "no-store" });
-    const s = settingsRes.ok ? await settingsRes.json() : {};
+    const s = (await useSettingsStore.getState().fetchSettings({ force: true })) || {};
     const updated = { ...(s.comboStrategies || {}) };
     if (enabled) updated[combo.name] = { fallbackStrategy: "round-robin" };
     else delete updated[combo.name];
-    await fetch("/api/settings", {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ comboStrategies: updated }),
-    });
+    await useSettingsStore.getState().patchSettings({ comboStrategies: updated });
   };
 
   const handleDelete = async () => {
@@ -175,58 +255,17 @@ export default function ComboDetailPage() {
     setTestError("");
     if (testResult?.audioUrl) { try { URL.revokeObjectURL(testResult.audioUrl); } catch {} }
     if (testResult?.imageUrl?.startsWith("blob:")) { try { URL.revokeObjectURL(testResult.imageUrl); } catch {} }
-    const start = Date.now();
     try {
-      const path = EXAMPLE_PATHS[combo.kind];
-      const body = EXAMPLE_BODIES[combo.kind](combo.name);
-      const headers = { "Content-Type": "application/json" };
-      if (apiKey) headers["Authorization"] = `Bearer ${apiKey}`;
-      const res = await fetch(`/api${path}`, { method: "POST", headers, body: JSON.stringify(body) });
-      const latencyMs = Date.now() - start;
-      if (!res.ok) {
-        const d = await res.json().catch(() => ({}));
-        setTestError(d?.error?.message || d?.error || `HTTP ${res.status}`);
-        setTestResult({ json: JSON.stringify(d, null, 2), latencyMs });
-        return;
-      }
-      const ctype = res.headers.get("content-type") || "";
-      // Binary image
-      if (ctype.startsWith("image/")) {
-        const blob = await res.blob();
-        setTestResult({ imageUrl: URL.createObjectURL(blob), latencyMs });
-        return;
-      }
-      // Binary audio
-      if (ctype.startsWith("audio/") || ctype === "application/octet-stream") {
-        const blob = await res.blob();
-        setTestResult({ audioUrl: URL.createObjectURL(blob), latencyMs });
-        return;
-      }
-      // JSON — could be image (data[0].b64_json/url) or generic
-      const data = await res.json();
-      const first = data?.data?.[0];
-      const imageUrl = first?.b64_json
-        ? `data:image/png;base64,${first.b64_json}`
-        : (first?.url || "");
-      setTestResult({ json: JSON.stringify(maskB64(data), null, 2), imageUrl, latencyMs });
+      const { error, result } = await runComboTestRequest({ kind: combo.kind, name: combo.name, apiKey });
+      if (result?.audioUrl?.startsWith("blob:")) blobUrlsRef.current.push(result.audioUrl);
+      if (result?.imageUrl?.startsWith("blob:")) blobUrlsRef.current.push(result.imageUrl);
+      if (error) setTestError(error);
+      if (result) setTestResult(result);
     } catch (e) {
       setTestError(e.message || "Network error");
     }
     setTesting(false);
   };
-
-  // Mask large b64_json strings to keep JSON view readable
-  function maskB64(obj) {
-    if (!obj || typeof obj !== "object") return obj;
-    if (Array.isArray(obj)) return obj.map(maskB64);
-    const out = {};
-    for (const [k, v] of Object.entries(obj)) {
-      out[k] = (k === "b64_json" && typeof v === "string" && v.length > 100)
-        ? `<${v.length} chars base64>`
-        : maskB64(v);
-    }
-    return out;
-  }
 
   if (loading) return <div className="text-text-muted text-sm">Loading...</div>;
   if (!combo) return notFound();

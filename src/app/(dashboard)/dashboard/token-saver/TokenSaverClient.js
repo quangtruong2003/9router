@@ -1,9 +1,10 @@
 "use client";
 
-import { useState, useEffect, useCallback, useRef } from "react";
-import { Card, Button, Input, Modal, Toggle, ConfirmModal } from "@/shared/components";
+import { useState, useEffect, useCallback, useRef, useSyncExternalStore } from "react";
+import { Card, Button, Input, Modal, Toggle, ConfirmModal, SegmentedControl } from "@/shared/components";
 import { useCopyToClipboard } from "@/shared/hooks/useCopyToClipboard";
 import { getCurrentLocale, onLocaleChange } from "@/i18n/runtime";
+import useSettingsStore from "@/store/settingsStore";
 import {
   WENYAN_LOCALES,
   CAVEMAN_LEVELS,
@@ -61,13 +62,15 @@ export default function TokenSaverClient() {
   const [showPxpipeModal, setShowPxpipeModal] = useState(false);
   const [pxpipeActionLoading, setPxpipeActionLoading] = useState(false);
   const [pxpipeActionError, setPxpipeActionError] = useState("");
-  const [locale, setLocale] = useState("en");
-
+  const locale = useSyncExternalStore(onLocaleChange, getCurrentLocale, () => "en");
   const { copied, copy } = useCopyToClipboard();
 
-  useEffect(() => {
-    setLocale(getCurrentLocale());
-    return onLocaleChange(() => setLocale(getCurrentLocale()));
+  const patchSetting = useCallback(async (patch) => {
+    try {
+      await useSettingsStore.getState().patchSettings(patch);
+    } catch (error) {
+      console.log("Error updating setting:", error);
+    }
   }, []);
 
   const isWenyanLocale = WENYAN_LOCALES.includes(locale);
@@ -78,34 +81,22 @@ export default function TokenSaverClient() {
   useEffect(() => {
     const current = CAVEMAN_LEVELS.find((lvl) => lvl.id === cavemanLevel);
     if (current?.wenyan && !isWenyanLocale) {
-      setCavemanLevel("ultra");
-      patchSetting({ cavemanLevel: "ultra" });
-    }
-  }, [isWenyanLocale, cavemanLevel]);
-
-  const patchSetting = async (patch) => {
-    try {
-      await fetch("/api/settings", {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(patch),
+      let cancelled = false;
+      queueMicrotask(() => {
+        if (!cancelled) setCavemanLevel("ultra");
       });
-    } catch (error) {
-      console.log("Error updating setting:", error);
+      patchSetting({ cavemanLevel: "ultra" });
+      return () => {
+        cancelled = true;
+      };
     }
-  };
+    return undefined;
+  }, [isWenyanLocale, cavemanLevel, patchSetting]);
 
   const handleRtkEnabled = async (value) => {
-    try {
-      const res = await fetch("/api/settings", {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ rtkEnabled: value }),
-      });
-      if (res.ok) setRtkEnabledState(value);
-    } catch (error) {
-      console.log("Error updating rtkEnabled:", error);
-    }
+    setRtkEnabledState(value);
+    const updated = await useSettingsStore.getState().patchSettings({ rtkEnabled: value });
+    if (!updated) setRtkEnabledState(!value);
   };
 
   const handleCavemanEnabled = (value) => {
@@ -340,7 +331,7 @@ export default function TokenSaverClient() {
     } finally {
       setRestartingProxy(false);
     }
-  }, [headroomStatus.running, refreshHeadroomStatus]);
+  }, [headroomStatus.running, patchSetting, refreshHeadroomStatus]);
 
   const handleCavemanLevel = (level) => {
     setCavemanLevel(level);
@@ -432,34 +423,32 @@ export default function TokenSaverClient() {
   };
 
   useEffect(() => {
-    const loadSettings = async () => {
-      try {
-        const res = await fetch("/api/settings");
-        if (res.ok) {
-          const data = await res.json();
-          setRtkEnabledState(data.rtkEnabled !== false);
-          setHeadroomEnabled(!!data.headroomEnabled);
-          setHeadroomUrl(data.headroomUrl || "http://localhost:8787");
-          if (typeof data.headroomTimeoutMs === "number") setHeadroomTimeoutMs(data.headroomTimeoutMs);
-          setCodeAware(data.headroomCodeAware === true);
-          setKompress(data.headroomKompress !== false);
-          setCavemanEnabled(!!data.cavemanEnabled);
-          setCavemanLevel(data.cavemanLevel || "full");
-          setPonytailEnabled(!!data.ponytailEnabled);
-          setPonytailLevel(data.ponytailLevel || "full");
-          setCustomPromptEnabled(!!data.customPromptEnabled);
-          setCustomPrompt(data.customPrompt || "");
-          setReaAllowEnabled(!!data.reaAllowEnabled);
-          setPxpipeEnabled(!!data.pxpipeEnabled);
-          if (typeof data.pxpipeMinChars === "number") setPxpipeMinChars(data.pxpipeMinChars);
-          refreshHeadroomStatus();
-          // PRD: run the PXPIPE health check automatically when the page opens
-          refreshPxpipeStatus().then(runPxpipeHealth);
-        }
-      } catch {}
-    };
-    loadSettings();
-  }, [refreshHeadroomStatus, refreshPxpipeStatus, runPxpipeHealth]);
+    let cancelled = false;
+    // Fetch settings (via shared store cache) and Headroom status in parallel — eliminates sequential waterfall
+    // and avoids dead /api/pxpipe/* network requests while PXPIPE remains hidden.
+    Promise.all([
+      useSettingsStore.getState().fetchSettings(),
+      refreshHeadroomStatus(),
+    ]).then(([data]) => {
+      if (cancelled || !data) return;
+      setRtkEnabledState(data.rtkEnabled !== false);
+      setHeadroomEnabled(!!data.headroomEnabled);
+      setHeadroomUrl(data.headroomUrl || "http://localhost:8787");
+      if (typeof data.headroomTimeoutMs === "number") setHeadroomTimeoutMs(data.headroomTimeoutMs);
+      setCodeAware(data.headroomCodeAware === true);
+      setKompress(data.headroomKompress !== false);
+      setCavemanEnabled(!!data.cavemanEnabled);
+      setCavemanLevel(data.cavemanLevel || "full");
+      setPonytailEnabled(!!data.ponytailEnabled);
+      setPonytailLevel(data.ponytailLevel || "full");
+      setCustomPromptEnabled(!!data.customPromptEnabled);
+      setCustomPrompt(data.customPrompt || "");
+      setReaAllowEnabled(!!data.reaAllowEnabled);
+      setPxpipeEnabled(!!data.pxpipeEnabled);
+      if (typeof data.pxpipeMinChars === "number") setPxpipeMinChars(data.pxpipeMinChars);
+    }).catch(() => {});
+    return () => { cancelled = true; };
+  }, [refreshHeadroomStatus]);
 
   const headroomRunning = !!headroomStatus.running;
   const headroomStatusLabel = headroomStatus.loading
@@ -493,20 +482,26 @@ export default function TokenSaverClient() {
       ? "bg-success/15 text-success"
       : "bg-warning/15 text-warning";
 
+  const cavemanSegments = visibleCavemanLevels.map((lvl) => ({ value: lvl.id, label: lvl.label }));
+  const ponytailSegments = PONYTAIL_LEVELS.map((lvl) => ({ value: lvl.id, label: lvl.label }));
+
   return (
-    <div className="space-y-6 p-6">
-      <Card id="rtk">
-        <div className="flex items-center justify-between mb-2">
-          <h2 className="text-lg font-semibold flex items-center gap-2">
-            <span className="material-symbols-outlined text-primary">
-              bolt
-            </span>
-            Token Saver
-          </h2>
+    <div className="flex flex-col gap-5 min-w-0">
+      <div className="grid grid-cols-1 xl:grid-cols-2 gap-5 items-start min-w-0">
+      {/* Group 1: Input & Context Compression */}
+      <Card id="rtk" className="min-w-0">
+        <div className="flex items-center justify-between mb-3">
+          <div>
+            <h2 className="text-base font-semibold flex items-center gap-2 text-text-main">
+              <span aria-hidden="true" className="material-symbols-outlined text-[20px] text-primary">bolt</span>
+              Input &amp; Context Compression
+            </h2>
+            <p className="text-xs text-text-muted mt-0.5">Shrink tool outputs and long conversation payloads before upstream dispatch.</p>
+          </div>
         </div>
-        <div className="flex items-center justify-between pt-2 pb-4 border-b border-border gap-4">
+        <div className="flex items-center justify-between pt-2 pb-4 border-b border-border-subtle gap-4">
           <div className="min-w-0 flex-1">
-            <p className="font-medium">
+            <p className="font-medium text-sm text-text-main">
               Compress tool output{" "}
               <a
                 href="https://github.com/rtk-ai/rtk"
@@ -517,7 +512,7 @@ export default function TokenSaverClient() {
                 (RTK)
               </a>
             </p>
-            <p className="text-sm text-text-muted">
+            <p className="text-xs text-text-muted mt-0.5">
               git/grep/ls/tree/logs → 60-90% fewer input tokens
             </p>
           </div>
@@ -526,10 +521,10 @@ export default function TokenSaverClient() {
             onChange={() => handleRtkEnabled(!rtkEnabled)}
           />
         </div>
-        <div className="flex items-center justify-between py-4 gap-4 flex-wrap">
+        <div className="flex items-center justify-between pt-4 gap-4 flex-wrap">
           <div className="min-w-0 flex-1">
-            <div className="flex items-center gap-3 flex-wrap">
-              <p className="font-medium">
+            <div className="flex items-center gap-2 flex-wrap">
+              <p className="font-medium text-sm text-text-main">
                 Compress context{" "}
                 <a
                   href="https://github.com/chopratejas/headroom"
@@ -541,19 +536,19 @@ export default function TokenSaverClient() {
                 </a>
               </p>
               <span
-                className={`text-xs px-2 py-0.5 rounded ${headroomRunning ? "bg-success/15 text-success" : "bg-warning/15 text-warning"}`}
+                className={`text-[11px] font-medium px-2 py-0.5 rounded-full ${headroomRunning ? "bg-success/15 text-success" : "bg-warning/15 text-warning"}`}
               >
                 {headroomStatusLabel}
               </span>
-              <button
-                type="button"
+              <Button
+                size="xs"
+                variant="secondary"
                 onClick={() => setShowHeadroomInstallModal(true)}
-                className="text-xs text-primary underline hover:opacity-80"
               >
                 {headroomRunning ? "Manage" : "Setup"}
-              </button>
+              </Button>
             </div>
-            <p className="text-sm text-text-muted mt-1">
+            <p className="text-xs text-text-muted mt-1">
               Compress prompts via /v1/compress before routing to the model
             </p>
           </div>
@@ -562,239 +557,258 @@ export default function TokenSaverClient() {
             onChange={() => handleHeadroomEnabled(!headroomEnabled)}
           />
         </div>
-        {headroomStatus.installed && (
-          <div className="mb-3 ml-1 pl-3 pb-4 border-l-2 border-border">
-            <div className="flex items-center gap-2 flex-wrap">
-              <span className="text-xs text-text-muted">
-                Compression extras
-                {headroomExtras.version ? ` · v${headroomExtras.version}` : ""}:
-              </span>
-              {headroomExtras.available.map((extra) => {
-                const installed = !!headroomExtras.extras[extra];
-                const pending = pendingExtras.includes(extra);
-                const extraTitle =
-                  extra === "code"
-                    ? "tree-sitter AST compression for code responses"
-                    : "Kompress-v2 HF model for prose/agentic traces (~+1GB)";
+        <div
+          className="motion-collapsible"
+          data-state={headroomStatus.installed ? "open" : "closed"}
+          aria-hidden={!headroomStatus.installed}
+          inert={!headroomStatus.installed || undefined}
+        >
+          <div>
+            <div className="mt-4 ml-1 pl-3 border-l-2 border-border-subtle">
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="text-xs text-text-muted">
+                  Compression extras
+                  {headroomExtras.version ? ` · v${headroomExtras.version}` : ""}:
+                </span>
+                {headroomExtras.available.map((extra) => {
+                  const installed = !!headroomExtras.extras[extra];
+                  const pending = pendingExtras.includes(extra);
+                  const extraTitle =
+                    extra === "code"
+                      ? "tree-sitter AST compression for code responses"
+                      : "Kompress-v2 HF model for prose/agentic traces (~+1GB)";
 
-                if (installed) {
-                  const active = extra === "code" ? codeAware : kompress;
+                  if (installed) {
+                    const active = extra === "code" ? codeAware : kompress;
+                    return (
+                      <div
+                        key={extra}
+                        className="flex items-center gap-1.5 text-xs px-2.5 py-1.5 rounded-lg border border-success/40 bg-success/5 text-text-main"
+                        title={extraTitle}
+                      >
+                        <Toggle
+                          size="sm"
+                          checked={active}
+                          disabled={restartingProxy}
+                          onChange={() => toggleExtraActive(extra, !active)}
+                        />
+                        <span className="font-medium">[{extra}]</span>
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveExtra(extra)}
+                          disabled={removingExtra === extra}
+                          className="ml-1 min-h-[32px] sm:min-h-0 text-error underline hover:opacity-80 disabled:opacity-50"
+                          title={`Uninstall [${extra}]`}
+                        >
+                          {removingExtra === extra ? "Uninstalling…" : "Uninstall"}
+                        </button>
+                      </div>
+                    );
+                  }
+
                   return (
-                    <div
+                    <label
                       key={extra}
-                      className="flex items-center gap-1.5 text-xs px-2 py-1 rounded border border-success/40 bg-success/5 text-text"
+                      className={`flex items-center gap-1.5 text-xs min-h-[40px] sm:min-h-0 px-2.5 py-1.5 rounded-lg border cursor-pointer transition-colors ${
+                        pending
+                          ? "border-primary bg-primary/10 text-primary"
+                          : "border-border text-text-muted hover:bg-surface-2"
+                      }`}
                       title={extraTitle}
                     >
-                      <Toggle
-                        size="sm"
-                        checked={active}
-                        disabled={restartingProxy}
-                        onChange={() => toggleExtraActive(extra, !active)}
+                      <input
+                        type="checkbox"
+                        className="size-3.5"
+                        checked={pending}
+                        onChange={() => togglePendingExtra(extra)}
                       />
                       <span className="font-medium">[{extra}]</span>
-                      <button
-                        type="button"
-                        onClick={() => handleRemoveExtra(extra)}
-                        disabled={removingExtra === extra}
-                        className="ml-1 text-error underline hover:opacity-80 disabled:opacity-50"
-                        title={`Uninstall [${extra}]`}
-                      >
-                        {removingExtra === extra ? "Uninstalling…" : "Uninstall"}
-                      </button>
-                    </div>
+                      <span className="opacity-70">not installed</span>
+                    </label>
                   );
-                }
-
-                return (
-                  <label
-                    key={extra}
-                    className={`flex items-center gap-1.5 text-xs px-2 py-1 rounded border cursor-pointer transition-colors ${
-                      pending
-                        ? "border-primary bg-primary/10 text-primary"
-                        : "border-border text-text-muted hover:bg-surface-2"
-                    }`}
-                    title={extraTitle}
+                })}
+                {pendingExtras.length > 0 && (
+                  <Button
+                    size="xs"
+                    onClick={handleInstallExtras}
+                    disabled={extrasActionLoading}
+                    loading={extrasActionLoading}
                   >
-                    <input
-                      type="checkbox"
-                      className="w-3 h-3"
-                      checked={pending}
-                      onChange={() => togglePendingExtra(extra)}
-                    />
-                    <span className="font-medium">[{extra}]</span>
-                    <span className="opacity-70">not installed</span>
-                  </label>
-                );
-              })}
-              {pendingExtras.length > 0 && (
-                <button
-                  onClick={handleInstallExtras}
-                  disabled={extrasActionLoading}
-                  className="text-xs px-2.5 py-1 rounded bg-primary text-white hover:opacity-90 disabled:opacity-50"
-                >
-                  {extrasActionLoading
-                    ? "Installing…"
-                    : `Install [proxy,${pendingExtras.join(",")}]`}
-                </button>
-              )}
-            </div>
-            {extrasActionError && (
-              <p className="text-xs text-error mt-1">{extrasActionError}</p>
-            )}
-            {restartingProxy && (
-              <p className="text-xs text-text-muted mt-1">Restarting proxy…</p>
-            )}
-            {(extrasActionLoading || removingExtra) && installLog && (
-              <pre className="mt-2 max-h-32 overflow-auto rounded bg-surface-2 p-2 text-[10px] leading-tight text-text-muted whitespace-pre-wrap">
-                {installLog}
-              </pre>
-            )}
-            <p className="text-xs text-text-muted mt-1">
-              Installing adds the package; use <code>on</code>/<code>off</code>{" "}
-              to activate it (restarts the proxy). Default install is{" "}
-              <code>[proxy]</code> only (SmartCrusher for JSON). Adding{" "}
-              <code>[code]</code> enables AST compression
-              (Python/JS/TS/Go/Rust/Java/C/C++/Perl). Adding <code>[ml]</code>{" "}
-              enables the Kompress-v2 HF model for prose/agentic traces but
-              adds ~1 GB (torch + huggingface-hub).
-            </p>
-          </div>
-        )}
-        <div className="flex items-center justify-between pt-4 border-t border-border gap-4 flex-wrap">
-          <div className="min-w-0 flex-1">
-            <p className="font-medium">
-              Compress LLM output{" "}
-              <a
-                href="https://github.com/JuliusBrussee/caveman"
-                target="_blank"
-                rel="noreferrer"
-                className="text-xs font-normal text-primary underline hover:opacity-80"
-              >
-                (Caveman)
-              </a>
-            </p>
-            <p className="text-sm text-text-muted">
-              Terse-style system prompt → ~65% fewer output tokens (up to 87%)
-            </p>
-          </div>
-          <div className="flex items-center gap-3 shrink-0">
-            {cavemanEnabled && (
-              <div className="flex flex-col items-end gap-1">
-                <div className="flex items-center gap-1.5">
-                  {visibleCavemanLevels.map((lvl) => (
-                    <button
-                      key={lvl.id}
-                      onClick={() => handleCavemanLevel(lvl.id)}
-                      className={`px-3 py-1.5 rounded text-xs font-medium border transition-colors ${
-                        cavemanLevel === lvl.id
-                          ? "bg-primary text-white border-primary"
-                          : "bg-transparent border-border text-text-muted hover:bg-surface-2"
-                      }`}
-                      title={lvl.desc}
-                    >
-                      {lvl.label}
-                    </button>
-                  ))}
-                </div>
-                <p className="text-xs text-primary">
-                  {
-                    CAVEMAN_LEVELS.find((lvl) => lvl.id === cavemanLevel)
-                      ?.desc
-                  }
-                </p>
+                    {extrasActionLoading
+                      ? "Installing…"
+                      : `Install [proxy,${pendingExtras.join(",")}]`}
+                  </Button>
+                )}
               </div>
-            )}
+              {extrasActionError && (
+                <p className="text-xs text-error mt-1.5">{extrasActionError}</p>
+              )}
+              {restartingProxy && (
+                <p className="text-xs text-text-muted mt-1.5">Restarting proxy…</p>
+              )}
+              {(extrasActionLoading || removingExtra) && installLog && (
+                <pre className="mt-2 max-h-32 overflow-auto rounded-lg bg-surface-2 p-2 text-[10px] leading-tight text-text-muted whitespace-pre-wrap">
+                  {installLog}
+                </pre>
+              )}
+              <p className="text-xs text-text-muted mt-2 leading-relaxed">
+                Default install is <code>[proxy]</code> (SmartCrusher for JSON). <code>[code]</code> adds AST compression; <code>[ml]</code> adds Kompress-v2 (~1 GB).
+              </p>
+            </div>
+          </div>
+        </div>
+      </Card>
+
+      {/* Group 2: Prompt & Output Shaping */}
+      <Card className="min-w-0">
+        <div className="mb-3">
+          <h2 className="text-base font-semibold flex items-center gap-2 text-text-main">
+            <span aria-hidden="true" className="material-symbols-outlined text-[20px] text-primary">tune</span>
+            Prompt &amp; Output Shaping
+          </h2>
+          <p className="text-xs text-text-muted mt-0.5">Guide response verbosity, coding conciseness, and global system instructions.</p>
+        </div>
+
+        {/* Caveman */}
+        <div className="flex flex-col gap-2.5 pt-2 pb-4 border-b border-border-subtle">
+          <div className="flex items-center justify-between gap-4">
+            <div className="min-w-0 flex-1">
+              <p className="font-medium text-sm text-text-main">
+                Compress LLM output{" "}
+                <a
+                  href="https://github.com/JuliusBrussee/caveman"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="text-xs font-normal text-primary underline hover:opacity-80"
+                >
+                  (Caveman)
+                </a>
+              </p>
+              <p className="text-xs text-text-muted mt-0.5">
+                Terse-style system prompt → ~65% fewer output tokens (up to 87%)
+              </p>
+            </div>
             <Toggle
               checked={cavemanEnabled}
               onChange={() => handleCavemanEnabled(!cavemanEnabled)}
             />
           </div>
-        </div>
-        <div className="flex items-center justify-between pt-4 mt-4 border-t border-border gap-4 flex-wrap">
-          <div className="min-w-0 flex-1">
-            <p className="font-medium">
-              Lazy senior dev{" "}
-              <a
-                href="https://github.com/DietrichGebert/ponytail"
-                target="_blank"
-                rel="noreferrer"
-                className="text-xs font-normal text-primary underline hover:opacity-80"
-              >
-                (Ponytail)
-              </a>
-            </p>
-            <p className="text-sm text-text-muted">
-              Bias the model toward minimal code: YAGNI, reuse stdlib,
-              deletion over addition
-            </p>
-          </div>
-          <div className="flex items-center gap-3 shrink-0">
-            {ponytailEnabled && (
-              <div className="flex flex-col items-end gap-1">
-                <div className="flex items-center gap-1.5">
-                  {PONYTAIL_LEVELS.map((lvl) => (
-                    <button
-                      key={lvl.id}
-                      onClick={() => handlePonytailLevel(lvl.id)}
-                      className={`px-3 py-1.5 rounded text-xs font-medium border transition-colors ${
-                        ponytailLevel === lvl.id
-                          ? "bg-primary text-white border-primary"
-                          : "bg-transparent border-border text-text-muted hover:bg-surface-2"
-                      }`}
-                      title={lvl.desc}
-                    >
-                      {lvl.label}
-                    </button>
-                  ))}
-                </div>
+          <div
+            className="motion-collapsible"
+            data-state={cavemanEnabled ? "open" : "closed"}
+            aria-hidden={!cavemanEnabled}
+            inert={!cavemanEnabled || undefined}
+          >
+            <div>
+              <div className="pt-1 flex flex-col gap-1.5">
+                <SegmentedControl
+                  options={cavemanSegments}
+                  value={cavemanLevel}
+                  onChange={handleCavemanLevel}
+                  size="sm"
+                  className="max-w-full"
+                  ariaLabel="Caveman compression level"
+                />
                 <p className="text-xs text-primary">
-                  {
-                    PONYTAIL_LEVELS.find((lvl) => lvl.id === ponytailLevel)
-                      ?.desc
-                  }
+                  {CAVEMAN_LEVELS.find((lvl) => lvl.id === cavemanLevel)?.desc}
                 </p>
               </div>
-            )}
+            </div>
+          </div>
+        </div>
+
+        {/* Ponytail */}
+        <div className="flex flex-col gap-2.5 py-4 border-b border-border-subtle">
+          <div className="flex items-center justify-between gap-4">
+            <div className="min-w-0 flex-1">
+              <p className="font-medium text-sm text-text-main">
+                Lazy senior dev{" "}
+                <a
+                  href="https://github.com/DietrichGebert/ponytail"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="text-xs font-normal text-primary underline hover:opacity-80"
+                >
+                  (Ponytail)
+                </a>
+              </p>
+              <p className="text-xs text-text-muted mt-0.5">
+                Bias the model toward minimal code: YAGNI, reuse stdlib, deletion over addition
+              </p>
+            </div>
             <Toggle
               checked={ponytailEnabled}
               onChange={() => handlePonytailEnabled(!ponytailEnabled)}
             />
           </div>
-        </div>
-        <div className="flex items-center justify-between pt-4 mt-4 border-t border-border gap-4 flex-wrap">
-          <div className="min-w-0 flex-1">
-            <p className="font-medium">Custom system prompt</p>
-            <p className="text-sm text-text-muted">
-              Appends your own instruction to every request, independently of
-              the savers above
-            </p>
+          <div
+            className="motion-collapsible"
+            data-state={ponytailEnabled ? "open" : "closed"}
+            aria-hidden={!ponytailEnabled}
+            inert={!ponytailEnabled || undefined}
+          >
+            <div>
+              <div className="pt-1 flex flex-col gap-1.5">
+                <SegmentedControl
+                  options={ponytailSegments}
+                  value={ponytailLevel}
+                  onChange={handlePonytailLevel}
+                  size="sm"
+                  className="max-w-full"
+                  ariaLabel="Ponytail intensity level"
+                />
+                <p className="text-xs text-primary">
+                  {PONYTAIL_LEVELS.find((lvl) => lvl.id === ponytailLevel)?.desc}
+                </p>
+              </div>
+            </div>
           </div>
-          <Toggle
-            checked={customPromptEnabled}
-            onChange={() => handleCustomPromptEnabled(!customPromptEnabled)}
-          />
         </div>
-        {customPromptEnabled && (
-          <div className="pt-3">
-            <textarea
-              id="custom-prompt"
-              aria-label="Custom system prompt"
-              value={customPrompt}
-              onChange={(e) => setCustomPrompt(e.target.value)}
-              onBlur={handleCustomPromptBlur}
-              rows={4}
-              placeholder="e.g. Prefer editing existing files over creating new ones."
-              className="w-full rounded border border-border bg-transparent p-2 text-xs"
+
+        {/* Custom System Prompt */}
+        <div className="flex flex-col gap-2.5 py-4 border-b border-border-subtle">
+          <div className="flex items-center justify-between gap-4">
+            <div className="min-w-0 flex-1">
+              <p className="font-medium text-sm text-text-main">Custom system prompt</p>
+              <p className="text-xs text-text-muted mt-0.5">
+                Appends your own instruction to every request, independently of the savers above
+              </p>
+            </div>
+            <Toggle
+              checked={customPromptEnabled}
+              onChange={() => handleCustomPromptEnabled(!customPromptEnabled)}
             />
-            <p className="text-xs text-text-muted mt-1">
-              Applied to every provider and model. Sent as-is to upstream; an
-              empty prompt injects nothing.
-            </p>
           </div>
-        )}
-        <div className="flex items-center justify-between pt-4 mt-4 border-t border-border gap-4 flex-wrap">
+          <div
+            className="motion-collapsible"
+            data-state={customPromptEnabled ? "open" : "closed"}
+            aria-hidden={!customPromptEnabled}
+            inert={!customPromptEnabled || undefined}
+          >
+            <div>
+              <div className="pt-1">
+                <textarea
+                  id="custom-prompt"
+                  aria-label="Custom system prompt"
+                  value={customPrompt}
+                  onChange={(e) => setCustomPrompt(e.target.value)}
+                  onBlur={handleCustomPromptBlur}
+                  rows={4}
+                  placeholder="e.g. Prefer editing existing files over creating new ones."
+                  className="w-full rounded-[10px] border border-border bg-bg p-3 text-base sm:text-xs text-text-main focus:border-primary/50 focus:outline-none focus:ring-2 focus:ring-brand-500/20"
+                />
+                <p className="text-xs text-text-muted mt-1">
+                  Applied to every provider and model. Sent as-is to upstream; an empty prompt injects nothing.
+                </p>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* REA allow */}
+        <div className="flex items-center justify-between pt-4 gap-4">
           <div className="min-w-0 flex-1">
-            <p className="font-medium">
+            <p className="font-medium text-sm text-text-main">
               REA allow{" "}
               <a
                 href="https://github.com/morluto/rea"
@@ -805,10 +819,8 @@ export default function TokenSaverClient() {
                 morluto/rea
               </a>
             </p>
-            <p className="text-sm text-text-muted">
-              Replaces the built-in security-policy paragraphs with REA
-              reverse-engineering guidance and injects it into requests that
-              carry none
+            <p className="text-xs text-text-muted mt-0.5">
+              Replaces built-in security-policy paragraphs with REA reverse-engineering guidance when none is carried
             </p>
           </div>
           <Toggle
@@ -816,53 +828,8 @@ export default function TokenSaverClient() {
             onChange={() => handleReaAllowEnabled(!reaAllowEnabled)}
           />
         </div>
-        {/* PXPIPE hidden from UI — experimental, not exposed to users yet */}
-        {false && (
-        <div className="flex items-center justify-between pt-4 mt-4 border-t border-border gap-4 flex-wrap">
-          <div className="min-w-0 flex-1">
-            <div className="flex items-center gap-3 flex-wrap">
-              <p className="font-medium">
-                Compress prompts as images{" "}
-                <a
-                  href="https://github.com/teamchong/pxpipe"
-                  target="_blank"
-                  rel="noreferrer"
-                  className="text-xs font-normal text-primary underline hover:opacity-80"
-                >
-                  (PXPIPE)
-                </a>
-              </p>
-              <span className={`text-xs px-2 py-0.5 rounded ${pxpipeChipClass}`}>
-                {pxpipeStatusLabel}
-              </span>
-              <button
-                type="button"
-                onClick={() => setShowPxpipeModal(true)}
-                className="text-xs text-primary underline hover:opacity-80"
-              >
-                {pxpipeStatus.installed ? "Manage" : "Setup"}
-              </button>
-              <a
-                href="/dashboard/pxpipe"
-                className="text-xs text-primary underline hover:opacity-80"
-              >
-                Dashboard
-              </a>
-            </div>
-            <p className="text-sm text-text-muted mt-1">
-              Transforms large textual context into optimized images before
-              sending to the LLM. Ideal for huge prompts, tool outputs and long
-              conversations.
-            </p>
-          </div>
-          <Toggle
-            checked={pxpipeEnabled}
-            disabled={!pxpipeStatus.installed}
-            onChange={() => handlePxpipeEnabled(!pxpipeEnabled)}
-          />
-        </div>
-        )}
       </Card>
+      </div>
 
       <Modal
         isOpen={showHeadroomInstallModal}

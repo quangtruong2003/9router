@@ -40,6 +40,9 @@ export default function FlowAnimation() {
   const [activeFlow, setActiveFlow] = useState(0);
 
   useEffect(() => {
+    if (typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      return undefined;
+    }
     const interval = setInterval(() => {
       setActiveFlow((prev) => (prev + 1) % PROVIDERS.length);
     }, 2000);
@@ -47,7 +50,7 @@ export default function FlowAnimation() {
   }, []);
 
   return (
-    <div className="mt-16 w-full max-w-4xl relative h-[360px] hidden md:flex items-center justify-center animate-[float_6s_ease-in-out_infinite]">
+    <div className="mt-16 w-full max-w-4xl relative h-[360px] hidden md:flex items-center justify-center landing-ambient-motion animate-[float_6s_ease-in-out_infinite]">
       {/* 9Router Hub - Center */}
       <div className="relative z-20 w-32 h-32 rounded-full bg-[#23180f] border-2 border-[#f97815] shadow-[0_0_40px_rgba(249,120,21,0.3)] flex flex-col items-center justify-center gap-1 group cursor-pointer hover:scale-105 transition-transform duration-500">
         <span className="material-symbols-outlined text-4xl text-[#f97815]">
@@ -66,7 +69,7 @@ export default function FlowAnimation() {
             key={tool.id}
             className="flex items-center gap-3 opacity-70 hover:opacity-100 transition-opacity group"
           >
-            <div className="w-16 h-16 rounded-2xl bg-[#23180f] border border-[#3a2f27] flex items-center justify-center overflow-hidden p-2 hover:border-[#f97815]/50 transition-all hover:scale-105">
+            <div className="w-16 h-16 rounded-2xl bg-[#23180f] border border-[#3a2f27] flex items-center justify-center overflow-hidden p-2 hover:border-[#f97815]/50 transition-[transform,border-color] duration-[180ms] ease-[var(--ease-out-expo)] hover:scale-105">
               <ProviderIcon
                 src={tool.image}
                 alt={tool.name}
@@ -85,28 +88,28 @@ export default function FlowAnimation() {
         xmlns="http://www.w3.org/2000/svg"
       >
         <path
-          className="animate-[dash_2s_linear_infinite]"
+          className="landing-ambient-motion animate-[dash_2s_linear_infinite]"
           d="M 60 50 C 250 70, 250 180, 360 180"
           fill="none"
           strokeDasharray="5,5"
           strokeWidth="2"
         ></path>
         <path
-          className="animate-[dash_2s_linear_infinite]"
+          className="landing-ambient-motion animate-[dash_2s_linear_infinite]"
           d="M 60 140 C 250 140, 250 180, 360 180"
           fill="none"
           strokeDasharray="5,5"
           strokeWidth="2"
         ></path>
         <path
-          className="animate-[dash_2s_linear_infinite]"
+          className="landing-ambient-motion animate-[dash_2s_linear_infinite]"
           d="M 60 210 C 250 210, 250 180, 360 180"
           fill="none"
           strokeDasharray="5,5"
           strokeWidth="2"
         ></path>
         <path
-          className="animate-[dash_2s_linear_infinite]"
+          className="landing-ambient-motion animate-[dash_2s_linear_infinite]"
           d="M 60 300 C 250 280, 250 180, 360 180"
           fill="none"
           strokeDasharray="5,5"
@@ -154,7 +157,7 @@ export default function FlowAnimation() {
         {PROVIDERS.map((provider, idx) => (
           <div
             key={provider.id}
-            className={`px-4 py-2 rounded-lg ${provider.color} ${provider.textColor} flex items-center justify-center font-bold text-xs shadow-lg hover:scale-110 transition-all cursor-help min-w-[140px] ${
+            className={`px-4 py-2 rounded-lg ${provider.color} ${provider.textColor} flex items-center justify-center font-bold text-xs shadow-lg hover:scale-110 transition-[transform,box-shadow] duration-[200ms] ease-[var(--ease-out-expo)] cursor-help min-w-[140px] ${
               activeFlow === idx ? "ring-4 ring-[#f97815]/50 scale-110" : ""
             }`}
             title={provider.name}

@@ -27,7 +27,7 @@ export default function Card({
       className={cn(
         "bg-surface border border-border-subtle",
         elev ? "rounded-[14px] shadow-[var(--shadow-elev)]" : "rounded-[14px] shadow-[var(--shadow-soft)]",
-        hover && "hover:shadow-[var(--shadow-warm)] hover:border-brand-500/30 transition-all cursor-pointer",
+        hover && "card-hover-lift hover:shadow-[var(--shadow-warm)] hover:border-brand-500/30 cursor-pointer",
         paddings[padding],
         className
       )}
@@ -107,7 +107,7 @@ Card.ListItem = function CardListItem({
     >
       <div className="flex-1 min-w-0">{children}</div>
       {actions && (
-        <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
+        <div className="flex items-center gap-1 hover-reveal">
           {actions}
         </div>
       )}

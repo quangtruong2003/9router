@@ -36,23 +36,31 @@ export default function Toggle({
         disabled={disabled}
         onClick={handleClick}
         className={cn(
-          "relative inline-flex shrink-0 cursor-pointer rounded-full",
-          "transition-colors duration-200 ease-in-out",
-          "focus:outline-none focus:ring-2 focus:ring-brand-500/30",
-          checked ? "bg-brand-500" : "bg-surface-3",
-          sizes[size].track,
+          "group relative inline-flex shrink-0 cursor-pointer items-center justify-center rounded-full",
+          "min-h-[44px] min-w-[44px] -my-2.5 sm:my-0 sm:min-h-0 sm:min-w-0",
+          "focus:outline-none",
           disabled && "cursor-not-allowed"
         )}
       >
         <span
           className={cn(
-            "pointer-events-none inline-block rounded-full bg-white shadow-sm",
-            "transform transition duration-200 ease-in-out",
-            checked ? sizes[size].translate : "translate-x-0.5",
-            sizes[size].thumb,
-            "mt-0.5"
+            "relative inline-flex shrink-0 rounded-full",
+            "transition-colors duration-[160ms] ease-[var(--ease-out-expo)]",
+            "group-focus-visible:ring-2 group-focus-visible:ring-brand-500/35",
+            checked ? "bg-brand-500" : "bg-surface-3",
+            sizes[size].track
           )}
-        />
+        >
+          <span
+            className={cn(
+              "pointer-events-none inline-block rounded-full bg-white shadow-sm",
+              "transition-transform duration-[180ms] ease-[var(--ease-out-expo)]",
+              checked ? sizes[size].translate : "translate-x-0.5",
+              sizes[size].thumb,
+              "mt-0.5"
+            )}
+          />
+        </span>
       </button>
       {(label || description) && (
         <div className="flex flex-col">

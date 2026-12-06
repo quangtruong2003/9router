@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useEffect, useCallback } from "react";
-import { Card, Button, Badge, Input } from "@/shared/components";
+import { Card, Button, Badge, Input, Modal } from "@/shared/components";
 
 const DEFAULT_MITM_ROUTER_BASE = "http://localhost:20128";
 
@@ -14,12 +14,14 @@ export default function MitmServerCard({ apiKeys, cloudEnabled, onStatusChange }
   const [loading, setLoading] = useState(false);
   const [showPasswordModal, setShowPasswordModal] = useState(false);
   const [sudoPassword, setSudoPassword] = useState("");
-  const [selectedApiKey, setSelectedApiKey] = useState(() => apiKeys?.[0]?.key || "");
+  const [selectedApiKey, setSelectedApiKey] = useState(null);
+  const effectiveSelectedApiKey = selectedApiKey ?? (apiKeys?.[0]?.key || "");
   const [pendingAction, setPendingAction] = useState(null);
   const [modalError, setModalError] = useState(null);
   const [actionError, setActionError] = useState(null);
   const [mitmRouterBaseUrl, setMitmRouterBaseUrl] = useState(DEFAULT_MITM_ROUTER_BASE);
   const [port443Conflict, setPort443Conflict] = useState(null);
+  const [lastPort443Owner, setLastPort443Owner] = useState(null);
 
   const serverIsWindows = status?.isWin === true;
   const canRunWithoutPassword = serverIsWindows || status?.hasCachedPassword || status?.needsSudoPassword === false;
@@ -74,7 +76,7 @@ export default function MitmServerCard({ apiKeys, cloudEnabled, onStatusChange }
           body: JSON.stringify({ action: "trust-cert", sudoPassword: password }),
         });
       } else if (action === "start") {
-        const keyToUse = selectedApiKey?.trim()
+        const keyToUse = effectiveSelectedApiKey?.trim()
           || (apiKeys?.length > 0 ? apiKeys[0].key : null)
           || (!cloudEnabled ? "sk_9router" : null);
         res = await fetch("/api/cli-tools/antigravity-mitm", {
@@ -98,10 +100,16 @@ export default function MitmServerCard({ apiKeys, cloudEnabled, onStatusChange }
         const data = await res.json().catch(() => ({}));
         if (data.code === "PORT_443_BUSY" && data.portOwner) {
           setShowPasswordModal(false);
+          setLastPort443Owner(data.portOwner);
           setPort443Conflict({ owner: data.portOwner, password });
           return;
         }
-        setActionError(data.error || `Failed to ${action} MITM server`);
+        const errMsg = data.error || `Failed to ${action} MITM server`;
+        if (showPasswordModal) {
+          setModalError(errMsg);
+        } else {
+          setActionError(errMsg);
+        }
         return;
       }
       setShowPasswordModal(false);
@@ -193,10 +201,10 @@ export default function MitmServerCard({ apiKeys, cloudEnabled, onStatusChange }
                 <input
                   type="text"
                   list="mitm-api-keys"
-                  value={selectedApiKey}
+                  value={effectiveSelectedApiKey}
                   onChange={(e) => setSelectedApiKey(e.target.value)}
                   placeholder={cloudEnabled ? "Enter or pick API key" : "sk_9router (default)"}
-                  className="flex-1 min-w-0 px-2 py-1.5 bg-surface rounded border border-border text-xs text-text-main focus:outline-none focus:ring-1 focus:ring-primary/50"
+                  className="flex-1 min-w-0 min-h-[44px] sm:min-h-0 px-2 py-1.5 bg-surface rounded border border-border text-xs text-text-main focus:outline-none focus:ring-1 focus:ring-primary/50"
                 />
                 {apiKeys?.length > 0 && (
                   <datalist id="mitm-api-keys">
@@ -209,121 +217,155 @@ export default function MitmServerCard({ apiKeys, cloudEnabled, onStatusChange }
             )}
           </div>
 
-          {/* Action buttons */}
-          <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center" data-i18n-skip="true">
+          {/* Action buttons — stable height locks CLS = 0 when Windows privilege notice resolves */}
+          <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center min-h-[68px] sm:min-h-[34px]" data-i18n-skip="true">
             {status?.certExists && !status?.certTrusted && (
               <button
+                type="button"
                 onClick={() => handleAction("trust-cert")}
                 disabled={loading}
-                className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-yellow-500/30 bg-yellow-500/10 px-4 py-2 text-xs font-medium text-yellow-600 transition-colors hover:bg-yellow-500/20 disabled:opacity-50 sm:w-auto sm:py-1.5"
+                className="flex w-full min-h-[44px] sm:min-h-0 items-center justify-center gap-1.5 rounded-lg border border-yellow-500/30 bg-yellow-500/10 px-4 py-2 text-xs font-medium text-yellow-600 transition-colors hover:bg-yellow-500/20 disabled:opacity-50 sm:w-auto sm:py-1.5"
               >
-                <span className="material-symbols-outlined text-[16px]">verified_user</span>
+                <span aria-hidden="true" className="material-symbols-outlined text-[16px]">verified_user</span>
                 Trust Cert
               </button>
             )}
             {isRunning ? (
               <button
+                type="button"
                 onClick={() => handleAction("stop")}
                 disabled={loading}
-                className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-red-500/30 bg-red-500/10 px-4 py-2 text-xs font-medium text-red-500 transition-colors hover:bg-red-500/20 disabled:opacity-50 sm:w-auto sm:py-1.5"
+                className="flex w-full min-h-[44px] sm:min-h-0 items-center justify-center gap-1.5 rounded-lg border border-red-500/30 bg-red-500/10 px-4 py-2 text-xs font-medium text-red-500 transition-colors hover:bg-red-500/20 disabled:opacity-50 sm:w-auto sm:py-1.5"
               >
-                <span className="material-symbols-outlined text-[16px]">stop_circle</span>
+                <span aria-hidden="true" className="material-symbols-outlined text-[16px]">stop_circle</span>
                 Stop Server
               </button>
             ) : (
               <button
+                type="button"
                 onClick={() => handleAction("start")}
                 disabled={loading || !status || (serverIsWindows && !isAdmin)}
                 title={serverIsWindows && !isAdmin ? "Administrator required" : undefined}
-                className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-primary/30 bg-primary/10 px-4 py-2 text-xs font-medium text-primary transition-colors hover:bg-primary/20 disabled:opacity-50 sm:w-auto sm:py-1.5"
+                className="flex w-full min-h-[44px] sm:min-h-0 items-center justify-center gap-1.5 rounded-lg border border-primary/30 bg-primary/10 px-4 py-2 text-xs font-medium text-primary transition-colors hover:bg-primary/20 disabled:opacity-50 sm:w-auto sm:py-1.5"
               >
-                <span className="material-symbols-outlined text-[16px]">play_circle</span>
-                Start Server
+                <span aria-hidden="true" className="material-symbols-outlined text-[16px]">play_circle</span>
+                {serverIsWindows && !isAdmin ? "Admin Required" : "Start Server"}
               </button>
             )}
             {isRunning && (
               <p className="text-xs text-text-muted">Enable DNS per tool below to activate interception</p>
+            )}
+            {serverIsWindows && !isAdmin && (
+              <p className="text-xs text-red-600 dark:text-red-400">
+                Restart 9Router as Administrator to use MITM
+              </p>
             )}
           </div>
 
           {/* Action error */}
           {actionError && (
             <div className="flex items-start gap-2 px-2 py-1.5 rounded text-xs bg-red-500/10 text-red-600 dark:text-red-400 border border-red-500/20">
-              <span className="material-symbols-outlined text-[14px] mt-0.5 shrink-0">error</span>
+              <span aria-hidden="true" className="material-symbols-outlined text-[14px] mt-0.5 shrink-0">error</span>
               <span>{actionError}</span>
-            </div>
-          )}
-
-          {/* Windows admin warning */}
-          {serverIsWindows && !isAdmin && (
-            <div className="flex items-center gap-2 px-2 py-1.5 rounded text-xs bg-red-500/10 text-red-600 border border-red-500/20">
-              <span className="material-symbols-outlined text-[14px]">shield_lock</span>
-              <span>Administrator required — restart 9Router as Administrator to use MITM</span>
             </div>
           )}
         </div>
       </Card>
 
-      {/* Password Modal */}
-      {showPasswordModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm">
-          <div className="mx-4 flex w-full max-w-sm flex-col gap-4 rounded-xl border border-border bg-surface p-5 shadow-xl sm:p-6">
-            <h3 className="font-semibold text-text-main">Sudo Password Required</h3>
-            <div className="flex items-start gap-3 p-3 bg-yellow-500/10 border border-yellow-500/30 rounded-lg">
-              <span className="material-symbols-outlined text-yellow-500 text-[20px]">warning</span>
-              <p className="text-xs text-text-muted">Required for SSL certificate and server startup</p>
-            </div>
-            <Input
-              type="password"
-              placeholder="Enter sudo password"
-              value={sudoPassword}
-              onChange={(e) => setSudoPassword(e.target.value)}
-              onKeyDown={(e) => { if (e.key === "Enter" && !loading) handleConfirmPassword(); }}
-            />
-            {modalError && (
-              <div className="flex items-center gap-2 px-2 py-1.5 rounded text-xs bg-red-500/10 text-red-600">
-                <span className="material-symbols-outlined text-[14px]">error</span>
-                <span>{modalError}</span>
-              </div>
-            )}
-            <div className="flex items-center justify-end gap-2">
-              <Button variant="ghost" size="sm" onClick={() => { setShowPasswordModal(false); setSudoPassword(""); setModalError(null); }} disabled={loading}>
-                Cancel
-              </Button>
-              <Button variant="primary" size="sm" onClick={handleConfirmPassword} loading={loading}>
-                Confirm
-              </Button>
-            </div>
+      {/* Password Modal — adaptive Modal (bottom sheet on mobile, Escape dismissible) */}
+      <Modal
+        isOpen={showPasswordModal}
+        onClose={() => {
+          if (loading) return;
+          setShowPasswordModal(false);
+          setSudoPassword("");
+          setModalError(null);
+        }}
+        title="Sudo Password Required"
+        size="sm"
+        footer={
+          <>
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => {
+                setShowPasswordModal(false);
+                setSudoPassword("");
+                setModalError(null);
+              }}
+              disabled={loading}
+            >
+              Cancel
+            </Button>
+            <Button variant="primary" size="sm" onClick={handleConfirmPassword} loading={loading}>
+              Confirm
+            </Button>
+          </>
+        }
+      >
+        <div className="flex flex-col gap-4">
+          <div className="flex items-start gap-3 p-3 bg-yellow-500/10 border border-yellow-500/30 rounded-lg">
+            <span aria-hidden="true" className="material-symbols-outlined text-yellow-500 text-[20px]">warning</span>
+            <p className="text-xs text-text-muted">Required for SSL certificate and server startup</p>
           </div>
+          <Input
+            type="password"
+            placeholder="Enter sudo password"
+            value={sudoPassword}
+            onChange={(e) => setSudoPassword(e.target.value)}
+            onKeyDown={(e) => { if (e.key === "Enter" && !loading) handleConfirmPassword(); }}
+          />
+          {modalError && (
+            <div className="flex items-center gap-2 px-2 py-1.5 rounded text-xs bg-red-500/10 text-red-600">
+              <span aria-hidden="true" className="material-symbols-outlined text-[14px]">error</span>
+              <span>{modalError}</span>
+            </div>
+          )}
         </div>
-      )}
+      </Modal>
 
       {/* Port 443 Conflict Modal */}
-      {port443Conflict && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm">
-          <div className="mx-4 flex w-full max-w-md flex-col gap-4 rounded-xl border border-border bg-surface p-5 shadow-xl sm:p-6">
-            <h3 className="font-semibold text-text-main">Port 443 Already In Use</h3>
-            <div className="flex items-start gap-3 p-3 bg-yellow-500/10 border border-yellow-500/30 rounded-lg">
-              <span className="material-symbols-outlined text-yellow-500 text-[20px]">warning</span>
-              <div className="flex flex-col gap-1 text-xs text-text-muted">
-                <p>Port 443 is currently used by another process:</p>
-                <p className="font-mono text-text-main" data-i18n-skip="true">
-                  {port443Conflict.owner.name} (PID {port443Conflict.owner.pid})
-                </p>
-                <p>Kill this process to start MITM Server?</p>
-              </div>
-            </div>
-            <div className="flex items-center justify-end gap-2">
-              <Button variant="ghost" size="sm" onClick={() => { setPort443Conflict(null); setLoading(false); }} disabled={loading}>
-                Cancel
-              </Button>
-              <Button variant="primary" size="sm" onClick={handleKillAndStart} loading={loading}>
-                Kill & Start
-              </Button>
+      <Modal
+        isOpen={!!port443Conflict}
+        onClose={() => {
+          if (loading) return;
+          setPort443Conflict(null);
+          setLoading(false);
+        }}
+        title="Port 443 Already In Use"
+        size="md"
+        footer={
+          <>
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => {
+                setPort443Conflict(null);
+                setLoading(false);
+              }}
+              disabled={loading}
+            >
+              Cancel
+            </Button>
+            <Button variant="primary" size="sm" onClick={handleKillAndStart} loading={loading}>
+              Kill &amp; Start
+            </Button>
+          </>
+        }
+      >
+        {(port443Conflict?.owner || lastPort443Owner) && (
+          <div className="flex items-start gap-3 p-3 bg-yellow-500/10 border border-yellow-500/30 rounded-lg">
+            <span aria-hidden="true" className="material-symbols-outlined text-yellow-500 text-[20px]">warning</span>
+            <div className="flex flex-col gap-1 text-xs text-text-muted">
+              <p>Port 443 is currently used by another process:</p>
+              <p className="font-mono text-text-main" data-i18n-skip="true">
+                {(port443Conflict?.owner || lastPort443Owner).name} (PID {(port443Conflict?.owner || lastPort443Owner).pid})
+              </p>
+              <p>Kill this process to start MITM Server?</p>
             </div>
           </div>
-        </div>
-      )}
+        )}
+      </Modal>
     </>
   );
 }

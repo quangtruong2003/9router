@@ -1,9 +1,14 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
-import { Badge, Button } from "@/shared/components";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import Link from "next/link";
+import { usePathname } from "next/navigation";
+import { Badge, Button, Drawer, Modal } from "@/shared/components";
 import { getModelsByProviderId } from "@/shared/constants/models";
 import { isAnthropicCompatibleProvider, isOpenAICompatibleProvider } from "@/shared/constants/providers";
+import { cn } from "@/shared/utils/cn";
+import { useNavigationStore } from "@/store/navigationStore";
+import { getCachedPageData, setCachedPageData } from "@/store/pageDataCache";
 
 const STORAGE_KEYS = {
   sessions: "basic-chat.sessions",
@@ -68,18 +73,15 @@ function makeSessionTitle(text = "") {
 function buildUserContent(message) {
   const text = textValue(message.content).trim();
   const attachments = Array.isArray(message.attachments) ? message.attachments : [];
-
   if (attachments.length === 0) return text;
 
   const content = [];
   if (text) content.push({ type: "text", text });
-
   for (const attachment of attachments) {
     if (attachment?.dataUrl) {
       content.push({ type: "image_url", image_url: { url: attachment.dataUrl } });
     }
   }
-
   return content.length > 0 ? content : text;
 }
 
@@ -100,13 +102,6 @@ async function fileToDataUrl(file) {
     reader.onerror = () => reject(reader.error || new Error("Failed to read file"));
     reader.readAsDataURL(file);
   });
-}
-
-function cloneSession(session) {
-  return {
-    ...session,
-    messages: Array.isArray(session.messages) ? session.messages.map((message) => ({ ...message })) : [],
-  };
 }
 
 function getProviderLabel(connection) {
@@ -166,74 +161,101 @@ function dedupeModels(models) {
   return Array.from(map.values());
 }
 
+function buildGroupsFromMap(providerMap) {
+  return Array.from(providerMap.values())
+    .map((group) => ({
+      ...group,
+      models: dedupeModels(group.models).sort((a, b) => a.name.localeCompare(b.name)),
+    }))
+    .filter((group) => group.models.length > 0)
+    .sort((a, b) => a.providerName.localeCompare(b.providerName));
+}
+
 export default function BasicChatPageClient() {
-  const [providerGroups, setProviderGroups] = useState([]);
-  const [loadingData, setLoadingData] = useState(true);
+  const pathname = usePathname();
+  const [initialGroups] = useState(() => getCachedPageData("basic-chat:groups"));
+  const [providerGroups, setProviderGroups] = useState(() => initialGroups || []);
+  const [loadingData, setLoadingData] = useState(() => !initialGroups);
+  const [loadingLiveModels, setLoadingLiveModels] = useState(false);
   const [loadError, setLoadError] = useState("");
-  const [sessions, setSessions] = useState(() => {
-    if (typeof window === "undefined") return [];
-    try {
-      const saved = safeParse(globalThis.localStorage.getItem(STORAGE_KEYS.sessions), []);
-      return Array.isArray(saved) ? saved.map((session) => ({
-        ...session,
-        messages: Array.isArray(session.messages) ? session.messages : [],
-      })) : [];
-    } catch { return []; }
-  });
-  const [activeSessionId, setActiveSessionId] = useState(() => {
-    if (typeof window === "undefined") return "";
-    return globalThis.localStorage.getItem(STORAGE_KEYS.activeSessionId) || "";
-  });
-  const [activeProviderId, setActiveProviderId] = useState(() => {
-    if (typeof window === "undefined") return "";
-    return globalThis.localStorage.getItem(STORAGE_KEYS.activeProviderId) || "";
-  });
+  const [sessions, setSessions] = useState([]);
+  const [activeSessionId, setActiveSessionId] = useState("");
+  const [activeProviderId, setActiveProviderId] = useState("");
   const [activeModelId, setActiveModelId] = useState("");
-  const [draft, setDraft] = useState(() => {
-    if (typeof window === "undefined") return "";
-    return globalThis.localStorage.getItem(STORAGE_KEYS.draft) || "";
-  });
+  const [draft, setDraft] = useState("");
   const [attachments, setAttachments] = useState([]);
   const [isSending, setIsSending] = useState(false);
   const [streamingMessageId, setStreamingMessageId] = useState("");
   const [streamingText, setStreamingText] = useState("");
-  const [isHydrated, setIsHydrated] = useState(false);
-  const [modelMenuOpen, setModelMenuOpen] = useState(false);
-  const [historyOpen, setHistoryOpen] = useState(false);
+  const [modelModalOpen, setModelModalOpen] = useState(false);
+  const [modelQuery, setModelQuery] = useState("");
+  const [mobileHistoryOpen, setMobileHistoryOpen] = useState(false);
+  const [desktopHistoryCollapsed, setDesktopHistoryCollapsed] = useState(false);
+
+  const hydratedRef = useRef(false);
   const fileInputRef = useRef(null);
   const abortRef = useRef(null);
-  const initializedRef = useRef(false);
-  const modelMenuRef = useRef(null);
-  const historyMenuRef = useRef(null);
+  const messagesEndRef = useRef(null);
+  const streamRafRef = useRef(null);
+  const pendingStreamTextRef = useRef("");
 
-  useEffect(() => {
-    setIsHydrated(true);
-  }, []);
-
+  // Hydration-safe localStorage restore (runs once after mount via microtask, avoiding SSR mismatch)
   useEffect(() => {
     let cancelled = false;
+    queueMicrotask(() => {
+      if (cancelled) return;
+      try {
+        const savedSessions = safeParse(globalThis.localStorage.getItem(STORAGE_KEYS.sessions), []);
+        const cleanSessions = Array.isArray(savedSessions)
+          ? savedSessions.map((s) => ({ ...s, messages: Array.isArray(s.messages) ? s.messages : [] }))
+          : [];
+        const savedSessionId = globalThis.localStorage.getItem(STORAGE_KEYS.activeSessionId) || "";
+        const savedProviderId = globalThis.localStorage.getItem(STORAGE_KEYS.activeProviderId) || "";
+        const savedDraft = globalThis.localStorage.getItem(STORAGE_KEYS.draft) || "";
+        hydratedRef.current = true;
+        if (cleanSessions.length > 0) setSessions(cleanSessions);
+        if (savedSessionId) setActiveSessionId(savedSessionId);
+        if (savedProviderId) setActiveProviderId(savedProviderId);
+        if (savedDraft) setDraft(savedDraft);
+      } catch {
+        hydratedRef.current = true;
+      }
+    });
+    return () => { cancelled = true; };
+  }, []);
+
+  // Progressive 2-phase model loading: render static catalog IMMEDIATELY, enrich with live models
+  // in background using bounded concurrency (3) + AbortController so leaving Chat never stalls sockets.
+  useEffect(() => {
+    const controller = new AbortController();
+    const unsubNav = useNavigationStore.subscribe((state) => {
+      if (state.pendingPathname && state.pendingPathname !== pathname) {
+        controller.abort();
+      }
+    });
 
     async function loadData() {
-      setLoadingData(true);
-      setLoadError("");
-
       try {
-        const providersRes = await fetch("/api/providers", { cache: "no-store" });
+        const providersRes = await fetch("/api/providers", {
+          cache: "no-store",
+          signal: controller.signal,
+        });
         const providersData = await providersRes.json().catch(() => ({}));
         const connections = Array.isArray(providersData.connections)
           ? providersData.connections.filter((connection) => connection?.isActive !== false)
           : [];
 
+        if (controller.signal.aborted) return;
+
         if (connections.length === 0) {
-          if (!cancelled) {
-            setProviderGroups([]);
-            setLoadError("No providers connected yet.");
-          }
+          setProviderGroups([]);
+          setCachedPageData("basic-chat:groups", []);
+          setLoadError("No active providers connected yet.");
+          setLoadingData(false);
           return;
         }
 
         const providerMap = new Map();
-
         for (const connection of connections) {
           const providerId = connection.provider || connection.id;
           const providerName = getProviderLabel(connection);
@@ -254,31 +276,47 @@ export default function BasicChatPageClient() {
           }
 
           const group = providerMap.get(providerId);
-          group.providerName = group.providerName || providerName;
-          group.providerType = group.providerType || providerType;
           group.connections.push(connection);
-
           const staticModels = getModelsByProviderId(providerId)
             .map((model) => normalizeStaticModel(model, connection))
             .filter(Boolean);
           group.models.push(...staticModels);
         }
 
-        const liveResults = await Promise.all(
-          connections.map(async (connection) => {
+        const staticGroups = buildGroupsFromMap(providerMap);
+        if (staticGroups.length > 0) {
+          setProviderGroups(staticGroups);
+          setCachedPageData("basic-chat:groups", staticGroups);
+          setLoadingData(false);
+        }
+
+        // Phase 2: fetch live models with concurrency 3 so 3/6 HTTP/1.1 sockets stay free for navigation
+        setLoadingLiveModels(true);
+        const liveResults = [];
+        let cursor = 0;
+        const workers = Array.from({ length: Math.min(3, connections.length) }, async () => {
+          while (cursor < connections.length && !controller.signal.aborted) {
+            const connection = connections[cursor++];
+            if (!connection) break;
             try {
-              const response = await fetch(`/api/providers/${connection.id}/models`, { cache: "no-store" });
+              const response = await fetch(`/api/providers/${connection.id}/models`, {
+                cache: "no-store",
+                signal: controller.signal,
+              });
               const data = await response.json().catch(() => ({}));
-              if (!response.ok) return { connection, models: [] };
+              if (!response.ok || controller.signal.aborted) continue;
               const models = parseProviderModelsPayload(data)
                 .map((model) => normalizeLiveModel(model, connection))
                 .filter(Boolean);
-              return { connection, models };
+              liveResults.push({ connection, models });
             } catch {
-              return { connection, models: [] };
+              /* ignore abort or per-provider model probe failure */
             }
-          })
-        );
+          }
+        });
+        await Promise.all(workers);
+
+        if (controller.signal.aborted) return;
 
         for (const result of liveResults) {
           const providerId = result.connection.provider || result.connection.id;
@@ -287,48 +325,62 @@ export default function BasicChatPageClient() {
           group.models.push(...result.models);
         }
 
-        const normalized = Array.from(providerMap.values())
-          .map((group) => ({
-            ...group,
-            models: dedupeModels(group.models).sort((a, b) => a.name.localeCompare(b.name)),
-          }))
-          .filter((group) => group.models.length > 0)
-          .sort((a, b) => a.providerName.localeCompare(b.providerName));
-
-        if (!cancelled) {
-          setProviderGroups(normalized);
-          if (normalized.length === 0) {
-            setLoadError("Providers connected but no models available.");
-          }
+        const merged = buildGroupsFromMap(providerMap);
+        setProviderGroups(merged);
+        setCachedPageData("basic-chat:groups", merged);
+        if (merged.length === 0) {
+          setLoadError("Providers connected, but no models are currently available.");
+        } else {
+          setLoadError("");
         }
       } catch (error) {
-        if (!cancelled) {
+        if (error?.name !== "AbortError" && !controller.signal.aborted) {
           setLoadError(textValue(error?.message) || "Failed to load providers/models.");
           setProviderGroups([]);
         }
       } finally {
-        if (!cancelled) setLoadingData(false);
+        if (!controller.signal.aborted) {
+          setLoadingData(false);
+          setLoadingLiveModels(false);
+        }
       }
     }
 
     loadData();
     return () => {
-      cancelled = true;
+      unsubNav();
+      controller.abort();
     };
-  }, []);
+  }, [pathname]);
+
+  // Persist sessions & preferences ONLY when idle (never per streamed SSE token!)
+  useEffect(() => {
+    if (!hydratedRef.current || isSending) return;
+    const timer = setTimeout(() => {
+      try {
+        globalThis.localStorage.setItem(STORAGE_KEYS.sessions, JSON.stringify(sessions));
+        globalThis.localStorage.setItem(STORAGE_KEYS.activeSessionId, activeSessionId);
+        globalThis.localStorage.setItem(STORAGE_KEYS.activeProviderId, activeProviderId);
+      } catch { /* ignore quota errors */ }
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [sessions, activeSessionId, activeProviderId, isSending]);
 
   useEffect(() => {
-    const handleClickOutside = (event) => {
-      if (modelMenuRef.current && !modelMenuRef.current.contains(event.target)) {
-        setModelMenuOpen(false);
-      }
-      if (historyMenuRef.current && !historyMenuRef.current.contains(event.target)) {
-        setHistoryOpen(false);
-      }
-    };
+    if (!hydratedRef.current) return;
+    const timer = setTimeout(() => {
+      try {
+        globalThis.localStorage.setItem(STORAGE_KEYS.draft, draft);
+      } catch { /* ignore */ }
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [draft]);
 
-    document.addEventListener("mousedown", handleClickOutside);
-    return () => document.removeEventListener("mousedown", handleClickOutside);
+  useEffect(() => {
+    return () => {
+      abortRef.current?.abort();
+      if (streamRafRef.current !== null) cancelAnimationFrame(streamRafRef.current);
+    };
   }, []);
 
   const modelIndex = useMemo(() => {
@@ -345,79 +397,52 @@ export default function BasicChatPageClient() {
     return map;
   }, [providerGroups]);
 
-  const activeProviderGroup = useMemo(() => {
-    return providerGroups.find((group) => group.providerId === activeProviderId) || providerGroups[0] || null;
-  }, [providerGroups, activeProviderId]);
+  const activeProviderGroup = useMemo(
+    () => providerGroups.find((group) => group.providerId === activeProviderId) || providerGroups[0] || null,
+    [providerGroups, activeProviderId]
+  );
+
+  const effectiveSessionId = activeSessionId || sessions[0]?.id || "";
+  const currentSession = useMemo(
+    () => sessions.find((session) => session.id === effectiveSessionId) || null,
+    [sessions, effectiveSessionId]
+  );
 
   const activeModel = useMemo(() => {
     if (activeModelId && modelIndex.has(activeModelId)) return modelIndex.get(activeModelId);
-    if (activeSessionId) {
-      const session = sessions.find((item) => item.id === activeSessionId);
-      if (session?.modelId && modelIndex.has(session.modelId)) return modelIndex.get(session.modelId);
+    if (currentSession?.modelId && modelIndex.has(currentSession.modelId)) {
+      return modelIndex.get(currentSession.modelId);
     }
     return activeProviderGroup?.models?.[0] || null;
-  }, [activeModelId, modelIndex, activeProviderGroup, sessions, activeSessionId]);
+  }, [activeModelId, modelIndex, activeProviderGroup, currentSession]);
 
-  const currentSession = useMemo(() => sessions.find((session) => session.id === activeSessionId) || null, [sessions, activeSessionId]);
   const currentMessages = currentSession?.messages || [];
-  const sessionItems = useMemo(() => [...sessions].sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()), [sessions]);
+  const sessionItems = useMemo(
+    () => [...sessions].sort((a, b) => new Date(b.updatedAt || 0).getTime() - new Date(a.updatedAt || 0).getTime()),
+    [sessions]
+  );
+
+  const filteredProviderGroups = useMemo(() => {
+    const q = modelQuery.trim().toLowerCase();
+    if (!q) return providerGroups;
+    return providerGroups
+      .map((group) => {
+        const providerMatch = group.providerName.toLowerCase().includes(q) || group.providerId.toLowerCase().includes(q);
+        const models = providerMatch
+          ? group.models
+          : group.models.filter(
+              (m) => m.name.toLowerCase().includes(q) || m.requestModel.toLowerCase().includes(q)
+            );
+        return { ...group, models };
+      })
+      .filter((group) => group.models.length > 0);
+  }, [providerGroups, modelQuery]);
+
   const canSend = !isSending && !!activeModel && (draft.trim().length > 0 || attachments.length > 0);
 
-  useEffect(() => {
-    if (!isHydrated) return;
-    try {
-      globalThis.localStorage.setItem(STORAGE_KEYS.sessions, JSON.stringify(sessions));
-      globalThis.localStorage.setItem(STORAGE_KEYS.activeSessionId, activeSessionId);
-      globalThis.localStorage.setItem(STORAGE_KEYS.activeProviderId, activeProviderId);
-      globalThis.localStorage.setItem(STORAGE_KEYS.draft, draft);
-    } catch {
-      // Ignore storage errors.
-    }
-  }, [isHydrated, sessions, activeSessionId, activeProviderId, draft]);
-
-  useEffect(() => {
-    if (!isHydrated || loadingData || initializedRef.current) return;
-    if (providerGroups.length === 0) return;
-
-    const savedProvider = providerGroups.find((group) => group.providerId === activeProviderId) || providerGroups[0];
-    const savedModel = activeModelId && modelIndex.has(activeModelId)
-      ? modelIndex.get(activeModelId)
-      : savedProvider.models[0];
-
-    if (sessions.length > 0) {
-      const session = sessions.find((item) => item.id === activeSessionId) || sessions[0];
-      const sessionModel = session?.modelId && modelIndex.has(session.modelId)
-        ? modelIndex.get(session.modelId)
-        : savedModel;
-      initializedRef.current = true;
-      setActiveSessionId(session.id);
-      setActiveProviderId(sessionModel?.providerId || savedProvider.providerId);
-      setActiveModelId(sessionModel?.id || savedModel.id);
-      return;
-    }
-
-    const session = {
-      id: createId(),
-      title: "New chat",
-      providerId: savedProvider.providerId,
-      providerName: savedProvider.providerName,
-      modelId: savedModel.id,
-      modelName: savedModel.name,
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-      messages: [],
-    };
-
-    initializedRef.current = true;
-    setSessions([session]);
-    setActiveSessionId(session.id);
-    setActiveProviderId(savedProvider.providerId);
-    setActiveModelId(savedModel.id);
-  }, [isHydrated, loadingData, providerGroups, modelIndex, sessions, activeSessionId, activeProviderId, activeModelId]);
-
-  const updateSession = (sessionId, updater) => {
-    setSessions((prev) => prev.map((session) => (session.id === sessionId ? updater(cloneSession(session)) : session)));
-  };
+  const scrollToLatest = useCallback(() => {
+    messagesEndRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
+  }, []);
 
   const ensureSessionForModel = (model) => {
     if (!model) return null;
@@ -435,8 +460,10 @@ export default function BasicChatPageClient() {
   };
 
   const handleNewChat = () => {
-    if (!activeModel) return;
-    const session = ensureSessionForModel(activeModel);
+    if (isSending) abortRef.current?.abort();
+    const model = activeModel;
+    if (!model) return;
+    const session = ensureSessionForModel(model);
     if (!session) return;
     setSessions((prev) => [session, ...prev]);
     setActiveSessionId(session.id);
@@ -446,111 +473,89 @@ export default function BasicChatPageClient() {
     setAttachments([]);
     setStreamingMessageId("");
     setStreamingText("");
+    setMobileHistoryOpen(false);
   };
 
   const handleSelectSession = (sessionId) => {
     const session = sessions.find((item) => item.id === sessionId);
     if (!session) return;
+    if (isSending) abortRef.current?.abort();
     setActiveSessionId(sessionId);
     setActiveProviderId(session.providerId || activeProviderId);
     setActiveModelId(session.modelId || activeModelId);
-    setHistoryOpen(false);
+    setMobileHistoryOpen(false);
   };
 
-  const handleDeleteCurrentChat = () => {
-    if (!activeSessionId) return;
-    const nextSessions = sessions.filter((session) => session.id !== activeSessionId);
-    const fallback = nextSessions[0] || null;
+  const handleDeleteSession = (sessionId) => {
+    if (!sessionId) return;
+    if (sessionId === effectiveSessionId && isSending) abortRef.current?.abort();
+    const nextSessions = sessions.filter((s) => s.id !== sessionId);
     setSessions(nextSessions);
-    if (fallback) {
-      setActiveSessionId(fallback.id);
-      setActiveProviderId(fallback.providerId);
-      setActiveModelId(fallback.modelId);
-    } else {
-      setActiveSessionId("");
-      setActiveProviderId("");
-      setActiveModelId("");
+    if (sessionId === effectiveSessionId) {
+      const fallback = nextSessions[0] || null;
+      setActiveSessionId(fallback?.id || "");
+      if (fallback) {
+        setActiveProviderId(fallback.providerId || "");
+        setActiveModelId(fallback.modelId || "");
+      }
     }
-  };
-
-  const handleSelectProvider = (providerId) => {
-    const group = providerGroups.find((item) => item.providerId === providerId);
-    if (!group || group.models.length === 0) return;
-    const nextModel = group.models[0];
-
-    const current = sessions.find((session) => session.id === activeSessionId);
-    if (current && current.messages.length > 0) {
-      const session = ensureSessionForModel(nextModel);
-      if (!session) return;
-      setSessions((prev) => [session, ...prev]);
-      setActiveSessionId(session.id);
-    } else if (current) {
-      setSessions((prev) => prev.map((item) => (item.id === current.id ? {
-        ...item,
-        providerId: group.providerId,
-        providerName: group.providerName,
-        modelId: nextModel.id,
-        modelName: nextModel.name,
-      } : item)));
-      setActiveSessionId(current.id);
-    }
-
-    setActiveProviderId(group.providerId);
-    setActiveModelId(nextModel.id);
-    setModelMenuOpen(false);
   };
 
   const handleSelectModel = (modelId) => {
     const model = modelIndex.get(modelId);
     if (!model) return;
 
-    const current = sessions.find((session) => session.id === activeSessionId);
-    if (current && current.messages.length > 0) {
+    if (currentSession && currentSession.messages.length > 0) {
       const session = ensureSessionForModel(model);
-      if (!session) return;
-      setSessions((prev) => [session, ...prev]);
-      setActiveSessionId(session.id);
-    } else if (current) {
-      setSessions((prev) => prev.map((item) => (item.id === current.id ? {
-        ...item,
-        providerId: model.providerId,
-        providerName: model.providerName,
-        modelId: model.id,
-        modelName: model.name,
-      } : item)));
-      setActiveSessionId(current.id);
+      if (session) {
+        setSessions((prev) => [session, ...prev]);
+        setActiveSessionId(session.id);
+      }
+    } else if (currentSession) {
+      setSessions((prev) =>
+        prev.map((item) =>
+          item.id === currentSession.id
+            ? {
+                ...item,
+                providerId: model.providerId,
+                providerName: model.providerName,
+                modelId: model.id,
+                modelName: model.name,
+              }
+            : item
+        )
+      );
+      setActiveSessionId(currentSession.id);
     } else {
       const session = ensureSessionForModel(model);
-      if (!session) return;
-      setSessions((prev) => [session, ...prev]);
-      setActiveSessionId(session.id);
+      if (session) {
+        setSessions((prev) => [session, ...prev]);
+        setActiveSessionId(session.id);
+      }
     }
 
     setActiveProviderId(model.providerId);
     setActiveModelId(model.id);
-    setModelMenuOpen(false);
+    setModelModalOpen(false);
+    setModelQuery("");
   };
 
   const handleAttachFiles = async (event) => {
     const files = Array.from(event.target.files || []);
-    if (files.length === 0) return;
-
     const images = files.filter((file) => file.type.startsWith("image/"));
-    if (images.length === 0) {
-      event.target.value = "";
-      return;
-    }
-
-    const converted = await Promise.all(images.map(async (file) => ({
-      id: createId(),
-      name: file.name,
-      type: file.type,
-      size: file.size,
-      dataUrl: await fileToDataUrl(file),
-    })));
-
-    setAttachments((prev) => [...prev, ...converted]);
     event.target.value = "";
+    if (images.length === 0) return;
+
+    const converted = await Promise.all(
+      images.map(async (file) => ({
+        id: createId(),
+        name: file.name,
+        type: file.type,
+        size: file.size,
+        dataUrl: await fileToDataUrl(file),
+      }))
+    );
+    setAttachments((prev) => [...prev, ...converted]);
   };
 
   const removeAttachment = (attachmentId) => {
@@ -561,15 +566,6 @@ export default function BasicChatPageClient() {
     abortRef.current?.abort();
   };
 
-  const finalizeSessionTitle = (sessionId, titleSeed) => {
-    const title = makeSessionTitle(titleSeed);
-    updateSession(sessionId, (session) => ({
-      ...session,
-      title: session.title === "New chat" ? title : session.title,
-      updatedAt: new Date().toISOString(),
-    }));
-  };
-
   const sendMessage = async () => {
     const model = activeModel || activeProviderGroup?.models?.[0] || null;
     if (!model) return;
@@ -577,8 +573,8 @@ export default function BasicChatPageClient() {
     const userText = draft.trim();
     if (!userText && attachments.length === 0) return;
 
-    let sessionId = activeSessionId;
-    let session = sessions.find((item) => item.id === sessionId);
+    let sessionId = effectiveSessionId;
+    let session = currentSession;
     if (!session) {
       session = ensureSessionForModel(model);
       if (!session) return;
@@ -610,23 +606,32 @@ export default function BasicChatPageClient() {
     };
 
     const nextMessages = [...(session.messages || []), userMessage, assistantMessage];
-    setSessions((prev) => prev.map((item) => (item.id === sessionId ? {
-      ...item,
-      providerId: model.providerId,
-      providerName: model.providerName,
-      modelId: model.id,
-      modelName: model.name,
-      messages: nextMessages,
-      updatedAt: new Date().toISOString(),
-      title: item.title === "New chat" ? makeSessionTitle(userText) : item.title,
-    } : item)));
+    setSessions((prev) =>
+      prev.map((item) =>
+        item.id === sessionId
+          ? {
+              ...item,
+              providerId: model.providerId,
+              providerName: model.providerName,
+              modelId: model.id,
+              modelName: model.name,
+              messages: nextMessages,
+              updatedAt: new Date().toISOString(),
+              title: item.title === "New chat" ? makeSessionTitle(userText) : item.title,
+            }
+          : item
+      )
+    );
     setDraft("");
     setAttachments([]);
     setIsSending(true);
     setStreamingMessageId(assistantMessageId);
     setStreamingText("");
+    pendingStreamTextRef.current = "";
     abortRef.current?.abort();
-    abortRef.current = new AbortController();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    requestAnimationFrame(scrollToLatest);
 
     const requestMessages = nextMessages
       .filter((message) => !(message.role === "assistant" && message.id === assistantMessageId))
@@ -634,6 +639,25 @@ export default function BasicChatPageClient() {
         role: message.role,
         content: message.role === "user" ? buildUserContent(message) : message.content,
       }));
+
+    let assistantText = "";
+
+    const commitAssistant = (finalContent, status) => {
+      setSessions((prev) =>
+        prev.map((s) =>
+          s.id === sessionId
+            ? {
+                ...s,
+                title: s.title === "New chat" ? makeSessionTitle(userText) : s.title,
+                updatedAt: new Date().toISOString(),
+                messages: s.messages.map((m) =>
+                  m.id === assistantMessageId ? { ...m, content: finalContent, status } : m
+                ),
+              }
+            : s
+        )
+      );
+    };
 
     try {
       const response = await fetch("/api/dashboard/chat/completions", {
@@ -647,7 +671,7 @@ export default function BasicChatPageClient() {
           messages: requestMessages,
           stream: true,
         }),
-        signal: abortRef.current.signal,
+        signal: controller.signal,
       });
 
       if (!response.ok) {
@@ -658,18 +682,25 @@ export default function BasicChatPageClient() {
       const reader = response.body?.getReader();
       if (!reader) {
         const data = await response.json().catch(() => ({}));
-        const fallbackText = textValue(data?.choices?.[0]?.message?.content || data?.output_text || data?.error || data?.message || "");
-        updateSession(sessionId, (currentSession) => ({
-          ...currentSession,
-          messages: currentSession.messages.map((message) => (message.id === assistantMessageId ? { ...message, content: fallbackText, status: "done" } : message)),
-          updatedAt: new Date().toISOString(),
-        }));
+        const fallbackText = textValue(
+          data?.choices?.[0]?.message?.content || data?.output_text || data?.error || data?.message || ""
+        );
+        commitAssistant(fallbackText, "done");
         return;
       }
 
       const decoder = new TextDecoder();
       let buffer = "";
-      let assistantText = "";
+
+      const scheduleStreamRender = () => {
+        if (streamRafRef.current !== null || abortRef.current !== controller) return;
+        streamRafRef.current = requestAnimationFrame(() => {
+          streamRafRef.current = null;
+          if (abortRef.current === controller) {
+            setStreamingText(pendingStreamTextRef.current);
+          }
+        });
+      };
 
       while (true) {
         const { value, done } = await reader.read();
@@ -682,49 +713,41 @@ export default function BasicChatPageClient() {
         for (const line of lines) {
           const trimmed = line.trim();
           if (!trimmed.startsWith("data:")) continue;
-
           const payload = trimmed.slice(5).trim();
           if (!payload || payload === "[DONE]") continue;
-
           try {
             const chunk = JSON.parse(payload);
-            const text = readAssistantText(chunk);
-            if (!text) continue;
-
-            assistantText += text;
-            setStreamingText(assistantText);
-            updateSession(sessionId, (currentSession) => ({
-              ...currentSession,
-              messages: currentSession.messages.map((message) => (message.id === assistantMessageId ? { ...message, content: assistantText, status: "streaming" } : message)),
-              updatedAt: new Date().toISOString(),
-            }));
+            const delta = readAssistantText(chunk);
+            if (!delta) continue;
+            assistantText += delta;
+            pendingStreamTextRef.current = assistantText;
+            scheduleStreamRender();
           } catch {
-            // Ignore malformed chunks.
+            // Ignore malformed SSE chunks
           }
         }
       }
 
-      updateSession(sessionId, (currentSession) => ({
-        ...currentSession,
-        messages: currentSession.messages.map((message) => (message.id === assistantMessageId ? { ...message, content: assistantText || message.content, status: "done" } : message)),
-        updatedAt: new Date().toISOString(),
-      }));
-      finalizeSessionTitle(sessionId, userText);
+      if (streamRafRef.current !== null) {
+        cancelAnimationFrame(streamRafRef.current);
+        streamRafRef.current = null;
+      }
+      commitAssistant(assistantText, "done");
     } catch (error) {
-      if (error.name !== "AbortError") {
+      if (error.name === "AbortError") {
+        commitAssistant(assistantText || "[Stopped]", "done");
+      } else {
         const errorText = textValue(error?.message || error);
-        updateSession(sessionId, (currentSession) => ({
-          ...currentSession,
-          messages: currentSession.messages.map((message) => (message.id === assistantMessageId ? { ...message, content: message.content || `Error: ${errorText}`, status: "error" } : message)),
-          updatedAt: new Date().toISOString(),
-        }));
-        setLoadError(errorText || "Failed to send message.");
+        commitAssistant(assistantText || `Error: ${errorText}`, "error");
       }
     } finally {
-      setIsSending(false);
-      setStreamingMessageId("");
-      setStreamingText("");
-      abortRef.current = null;
+      if (abortRef.current === controller) {
+        setIsSending(false);
+        setStreamingMessageId("");
+        setStreamingText("");
+        pendingStreamTextRef.current = "";
+        abortRef.current = null;
+      }
     }
   };
 
@@ -735,233 +758,453 @@ export default function BasicChatPageClient() {
     }
   };
 
-  const modelLabel = activeModel ? `${activeModel.name}` : "Select model";
+  const modelLabel = activeModel ? activeModel.name : loadingData ? "Loading models…" : "Select model";
   const modelSubLabel = activeModel ? activeModel.requestModel : "Choose from connected providers";
 
+  const renderSessionList = () => (
+    <div className="flex flex-col gap-1.5">
+      {sessionItems.length === 0 ? (
+        <div className="rounded-xl border border-dashed border-border p-4 text-center text-xs text-text-muted">
+          No conversations yet. Start chatting to save history locally.
+        </div>
+      ) : (
+        sessionItems.map((session) => {
+          const isActive = session.id === effectiveSessionId;
+          const latestMsg = [...(session.messages || [])].reverse().find((m) => m.role === "user") || session.messages?.[0];
+          return (
+            <div
+              key={session.id}
+              className={cn(
+                "group flex items-center gap-1 rounded-xl border transition-colors duration-[140ms]",
+                isActive
+                  ? "border-primary/35 bg-primary/10"
+                  : "border-transparent bg-transparent hover:bg-surface-2/80"
+              )}
+            >
+              <button
+                type="button"
+                onClick={() => handleSelectSession(session.id)}
+                className="flex-1 min-w-0 px-3 py-2.5 min-h-[44px] text-left"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <p className={cn("truncate text-xs font-medium", isActive ? "text-primary font-semibold" : "text-text-main")}>
+                    {session.title}
+                  </p>
+                  <span className="text-[10px] text-text-muted shrink-0 tabular-nums">
+                    {formatRelativeTime(session.updatedAt)}
+                  </span>
+                </div>
+                <p className="mt-0.5 truncate text-[11px] text-text-muted">
+                  {textValue(latestMsg?.content) || session.modelName || "Empty chat"}
+                </p>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleDeleteSession(session.id)}
+                aria-label={`Delete conversation ${session.title}`}
+                className="hover-reveal mr-1 flex size-11 sm:size-7 shrink-0 items-center justify-center rounded-lg text-text-muted hover:bg-red-500/10 hover:text-red-500 transition-colors duration-[120ms]"
+              >
+                <span aria-hidden="true" className="material-symbols-outlined text-[16px]">delete</span>
+              </button>
+            </div>
+          );
+        })
+      )}
+    </div>
+  );
+
   return (
-    <div className="relative flex-1 flex flex-col h-full min-h-0 min-w-0 bg-[#212121] text-white overflow-hidden">
-      <div className="relative mx-auto flex flex-1 h-full min-h-0 w-full max-w-4xl flex-col">
-        <div className="flex shrink-0 items-center justify-between gap-3 px-4 py-3 lg:px-6">
-          <div ref={modelMenuRef} className="relative">
+    <div className="flex flex-1 h-full min-h-0 min-w-0 bg-bg text-text-main overflow-hidden">
+      {/* Desktop Master Rail — Collapsible Conversation History (lg+) */}
+      {!desktopHistoryCollapsed && (
+        <aside
+          aria-label="Chat history"
+          className="hidden lg:flex w-[268px] shrink-0 flex-col border-r border-border-subtle bg-surface/65 min-h-0"
+        >
+          <div className="flex items-center justify-between gap-2 px-3 py-3 border-b border-border-subtle shrink-0">
+            <Button size="sm" icon="add" onClick={handleNewChat} disabled={!activeModel} className="flex-1">
+              New Chat
+            </Button>
             <button
               type="button"
-              onClick={() => setModelMenuOpen((value) => !value)}
-              className="flex items-center gap-3 rounded-2xl border border-white/10 bg-white/5 px-4 py-3 text-left transition hover:bg-white/8"
+              onClick={() => setDesktopHistoryCollapsed(true)}
+              aria-label="Hide conversation rail"
+              title="Hide conversations"
+              className="flex size-8 items-center justify-center rounded-lg text-text-muted hover:bg-surface-2 hover:text-text-main transition-colors duration-[140ms]"
             >
-              <div className="min-w-0">
-                <div className="flex items-center gap-2">
-                  <span className="text-sm font-semibold text-white">{modelLabel}</span>
-                  <span className="material-symbols-outlined text-[18px] text-white/70">expand_more</span>
-                </div>
-                <p className="truncate text-xs text-white/55">{modelSubLabel}</p>
-              </div>
+              <span aria-hidden="true" className="material-symbols-outlined text-[18px]">left_panel_close</span>
             </button>
+          </div>
+          <div className="flex-1 overflow-y-auto overscroll-contain p-2.5 custom-scrollbar">
+            <p className="px-2 pb-1.5 text-[10px] font-semibold uppercase tracking-wider text-text-muted/70">
+              Conversations ({sessionItems.length})
+            </p>
+            {renderSessionList()}
+          </div>
+        </aside>
+      )}
 
-            {modelMenuOpen ? (
-              <div className="absolute left-0 top-[calc(100%+10px)] z-30 w-[min(520px,calc(100vw-2rem))] overflow-hidden rounded-[20px] border border-white/10 bg-[#262626] shadow-2xl shadow-black/50">
-                <div className="border-b border-white/10 px-4 py-3">
-                  <p className="text-xs uppercase tracking-[0.22em] text-white/45">Models</p>
-                  <p className="text-sm text-white/75">Only from connected providers</p>
+      {/* Primary Chat Workspace */}
+      <div className="flex flex-1 flex-col min-w-0 min-h-0">
+        {/* Top Context Bar — Model Selector + History / New Chat */}
+        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border-subtle bg-surface/70 px-3 sm:px-5 py-2.5">
+          <div className="flex items-center gap-2 min-w-0">
+            {desktopHistoryCollapsed && (
+              <button
+                type="button"
+                onClick={() => setDesktopHistoryCollapsed(false)}
+                aria-label="Show conversation rail"
+                title="Show conversations"
+                className="hidden lg:flex size-9 items-center justify-center rounded-lg border border-border-subtle bg-surface text-text-muted hover:text-text-main hover:bg-surface-2 transition-colors duration-[140ms] shrink-0"
+              >
+                <span aria-hidden="true" className="material-symbols-outlined text-[18px]">left_panel_open</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() => setModelModalOpen(true)}
+              disabled={providerGroups.length === 0 && !loadingData}
+              className="flex items-center gap-2.5 h-12 sm:h-[46px] w-[228px] sm:w-[290px] max-w-full rounded-xl border border-border-subtle bg-surface px-3 text-left hover:border-primary/40 hover:bg-surface-2/50 transition-colors duration-[140ms] disabled:opacity-60 min-w-0"
+            >
+              <span aria-hidden="true" className="material-symbols-outlined text-[18px] text-primary shrink-0">smart_toy</span>
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-1.5 h-5">
+                  <span className="truncate text-sm font-semibold leading-5 text-text-main">{modelLabel}</span>
+                  <span
+                    aria-hidden="true"
+                    className={cn(
+                      "material-symbols-outlined text-[14px] text-text-muted shrink-0 transition-opacity duration-[120ms]",
+                      loadingLiveModels ? "opacity-100 animate-spin" : "opacity-0"
+                    )}
+                  >
+                    progress_activity
+                  </span>
                 </div>
-                <div className="max-h-[60vh] overflow-y-auto p-2 custom-scrollbar">
-                  {providerGroups.map((group) => (
-                    <div key={group.providerId} className="mb-2 rounded-[16px] border border-white/10 bg-black/20 p-2">
-                      <div className="flex items-center justify-between px-2 py-2">
-                        <p className="text-sm font-semibold text-white">{group.providerName}</p>
-                        <Badge size="sm" variant="default">{group.models.length}</Badge>
-                      </div>
-                      <div className="grid gap-2 sm:grid-cols-2">
-                        {group.models.map((model) => {
-                          const isActive = model.id === activeModelId;
-                          return (
-                            <button
-                              key={model.id}
-                              type="button"
-                              onClick={() => handleSelectModel(model.id)}
-                              className={`rounded-[14px] border px-3 py-3 text-left transition ${isActive ? "border-blue-400/40 bg-blue-500/15" : "border-white/10 bg-white/5 hover:bg-white/8"}`}
-                            >
-                              <div className="flex items-start justify-between gap-3">
-                                <div className="min-w-0">
-                                  <p className="truncate text-sm font-medium text-white">{model.name}</p>
-                                  <p className="truncate text-[11px] text-white/45">{model.requestModel}</p>
-                                </div>
-                                {isActive ? <span className="material-symbols-outlined text-[18px] text-blue-300">check_circle</span> : null}
-                              </div>
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  ))}
-                </div>
+                <p className="truncate text-[11px] leading-4 h-4 font-mono text-text-muted">{modelSubLabel}</p>
               </div>
-            ) : null}
+              <span aria-hidden="true" className="material-symbols-outlined text-[18px] text-text-muted shrink-0">
+                unfold_more
+              </span>
+            </button>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1.5 shrink-0">
             <button
               type="button"
-              onClick={() => setHistoryOpen((value) => !value)}
-              className="rounded-2xl border border-white/10 bg-white/5 px-4 py-3 text-sm text-white/80 transition hover:bg-white/8"
+              onClick={() => setMobileHistoryOpen(true)}
+              aria-label="Open conversation history"
+              className="lg:hidden flex size-11 items-center justify-center rounded-xl border border-border-subtle bg-surface text-text-muted hover:text-text-main hover:bg-surface-2 transition-colors duration-[140ms]"
             >
-              History
+              <span aria-hidden="true" className="material-symbols-outlined text-[20px]">history</span>
             </button>
-            <Button variant="ghost" size="sm" icon="delete" onClick={handleDeleteCurrentChat} disabled={!activeSessionId || sessions.length === 0}>
-              Clear
-            </Button>
+            <button
+              type="button"
+              onClick={handleNewChat}
+              disabled={!activeModel}
+              aria-label="New chat"
+              className="lg:hidden flex size-11 items-center justify-center rounded-xl border border-border-subtle bg-surface text-primary hover:bg-primary/10 transition-colors duration-[140ms] disabled:opacity-40"
+            >
+              <span aria-hidden="true" className="material-symbols-outlined text-[20px]">edit_square</span>
+            </button>
+            {effectiveSessionId && currentMessages.length > 0 && (
+              <Button
+                variant="ghost"
+                size="sm"
+                icon="delete"
+                onClick={() => handleDeleteSession(effectiveSessionId)}
+                aria-label="Clear current chat"
+              >
+                <span className="hidden sm:inline">Delete</span>
+              </Button>
+            )}
           </div>
         </div>
 
-        {historyOpen ? (
-          <div ref={historyMenuRef} className="absolute right-4 top-[72px] z-20 w-[min(360px,calc(100vw-2rem))] rounded-[20px] border border-white/10 bg-[#262626] p-2 shadow-2xl shadow-black/50 lg:right-6">
-            <div className="px-3 py-2">
-              <p className="text-xs uppercase tracking-[0.22em] text-white/45">Recent chats</p>
-            </div>
-            <div className="max-h-[48vh] space-y-2 overflow-y-auto p-1 custom-scrollbar">
-              {sessionItems.length === 0 ? (
-                <div className="rounded-[16px] border border-dashed border-white/10 bg-white/5 p-4 text-sm text-white/55">
-                  No conversations yet.
+        {/* Messages Scroll Region */}
+        <div className="flex-1 overflow-y-auto overscroll-contain px-3 sm:px-6 py-5 custom-scrollbar">
+          {currentMessages.length === 0 ? (
+            <div className="flex h-full min-h-[280px] items-center justify-center text-center px-3">
+              <div className="w-full max-w-md h-[244px] flex flex-col items-center justify-start pt-4 gap-3">
+                <div className="mx-auto flex size-14 shrink-0 items-center justify-center rounded-2xl border border-border-subtle bg-surface text-primary shadow-[var(--shadow-soft)]">
+                  <span aria-hidden="true" className="material-symbols-outlined text-[28px]">
+                    {loadError ? "cloud_off" : "chat"}
+                  </span>
                 </div>
-              ) : sessionItems.map((session) => {
-                const isActive = session.id === activeSessionId;
-                const latestMessage = [...(session.messages || [])].reverse().find((message) => message.role === "user") || session.messages?.[0];
-                return (
-                  <button
-                    key={session.id}
-                    type="button"
-                    onClick={() => handleSelectSession(session.id)}
-                    className={`w-full rounded-[16px] border px-3 py-3 text-left transition ${isActive ? "border-blue-400/40 bg-blue-500/15" : "border-white/10 bg-white/5 hover:bg-white/8"}`}
-                  >
-                    <div className="flex items-start justify-between gap-3">
-                      <div className="min-w-0 flex-1">
-                        <p className="truncate text-sm font-medium text-white">{session.title}</p>
-                        <p className="mt-1 truncate text-xs text-white/50">{textValue(latestMessage?.content) || "Empty chat"}</p>
-                      </div>
-                      <span className="text-[10px] text-white/40 shrink-0">{formatRelativeTime(session.updatedAt)}</span>
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        ) : null}
-
-        {loadError ? (
-          <div className="mt-4 rounded-[18px] border border-rose-500/20 bg-rose-500/10 px-4 py-3 text-rose-100">
-            <div className="flex items-start gap-3">
-              <span className="material-symbols-outlined text-[20px]">error</span>
-              <p className="text-sm leading-6">{loadError}</p>
-            </div>
-          </div>
-        ) : null}
-
-        <div className="flex flex-1 flex-col min-h-0">
-          <div className="flex-1 overflow-y-auto py-4 custom-scrollbar">
-            {currentMessages.length === 0 ? (
-              <div className="flex min-h-[50vh] items-center justify-center px-4 text-center">
-                <div className="max-w-xl space-y-4">
-                  <div className="mx-auto flex size-16 items-center justify-center rounded-[20px] border border-white/10 bg-white/5 text-white/80">
-                    <span className="material-symbols-outlined text-[30px]">chat</span>
-                  </div>
-                  <div className="space-y-2">
-                    <h2 className="text-2xl font-semibold text-white">Start a conversation</h2>
-                    <p className="text-sm leading-6 text-white/60">
-                      Simple chat interface to interact with any AI model from connected providers. Select a model and start chatting!
-                    </p>
-                  </div>
+                <h2 className="h-[56px] sm:h-[32px] w-full flex items-center justify-center text-lg sm:text-xl font-semibold text-text-main overflow-hidden">
+                  {loadingData
+                    ? "Playground Chat"
+                    : loadError
+                      ? "Connect a provider to start chatting"
+                      : "Test your connected models"}
+                </h2>
+                <p className="h-[72px] sm:h-[48px] w-full text-sm text-text-muted leading-relaxed overflow-hidden">
+                  {loadingData
+                    ? "Loading connected providers and models…"
+                    : loadError
+                      ? loadError
+                      : "Send prompts and images directly through your local 9Router endpoint to verify routing and latency."}
+                </p>
+                <div className="h-[48px] shrink-0 flex items-center justify-center">
+                  {!loadingData && loadError ? (
+                    <Link
+                      href="/dashboard/providers"
+                      className="inline-flex min-h-[44px] sm:min-h-0 sm:h-9 items-center gap-1.5 rounded-[10px] bg-primary px-4 text-sm font-semibold text-white hover:bg-brand-600 transition-colors duration-[140ms]"
+                    >
+                      <span aria-hidden="true" className="material-symbols-outlined text-[18px]">dns</span>
+                      <span>Configure Providers</span>
+                    </Link>
+                  ) : null}
                 </div>
               </div>
-            ) : null}
-
-            <div className="mx-auto flex w-full max-w-3xl flex-col gap-4 px-4">
+            </div>
+          ) : (
+            <div className="mx-auto flex w-full max-w-3xl flex-col gap-5">
               {currentMessages.map((message) => {
                 const isUser = message.role === "user";
                 const isAssistant = message.role === "assistant";
-                const isStreaming = isAssistant && message.id === streamingMessageId && message.status === "streaming";
-                const content = textValue(message.content) || (isAssistant ? streamingText : "");
+                const isStreaming = isAssistant && message.id === streamingMessageId && isSending;
+                const content = isStreaming ? streamingText : textValue(message.content);
+                const isError = isAssistant && message.status === "error";
 
                 return (
-                  <div key={message.id} className={`flex w-full ${isUser ? "justify-end" : "justify-start"} mb-6`}>
-                    <div className={`max-w-[min(88%,42rem)] ${isUser ? "rounded-3xl bg-[#2f2f2f] px-5 py-3.5 text-white" : "text-white/90"}`}>
+                  <div key={message.id} className={cn("flex w-full", isUser ? "justify-end" : "justify-start")}>
+                    <div
+                      className={cn(
+                        "max-w-[min(92%,44rem)] min-w-0",
+                        isUser
+                          ? "rounded-2xl rounded-br-md bg-primary/12 border border-primary/20 px-4 py-3 text-text-main"
+                          : isError
+                            ? "rounded-2xl border border-red-500/30 bg-red-500/8 px-4 py-3 text-red-600 dark:text-red-400"
+                            : "rounded-2xl rounded-bl-md border border-border-subtle bg-surface px-4 py-3 text-text-main shadow-[var(--shadow-soft)]"
+                      )}
+                    >
                       <div className="mb-1 flex items-center justify-between gap-3">
-                        <span className="text-xs font-semibold">{isUser ? "You" : activeModel?.name || "Assistant"}</span>
+                        <span className="text-[11px] font-semibold uppercase tracking-wide text-text-muted">
+                          {isUser ? "You" : activeModel?.name || "Assistant"}
+                        </span>
                       </div>
 
                       {message.attachments?.length ? (
-                        <div className="mb-3 grid grid-cols-2 gap-2 sm:grid-cols-3 mt-2">
+                        <div className="mb-2.5 mt-1.5 grid grid-cols-2 gap-2 sm:grid-cols-3">
                           {message.attachments.map((attachment) => (
-                            <a key={attachment.id} href={attachment.dataUrl} target="_blank" rel="noreferrer" className="overflow-hidden rounded-[18px] border border-white/10 bg-black/20">
-                              <img src={attachment.dataUrl} alt={attachment.name} className="h-28 w-full object-cover" loading="lazy" decoding="async" />
+                            <a
+                              key={attachment.id}
+                              href={attachment.dataUrl}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="overflow-hidden rounded-xl border border-border-subtle bg-surface-2"
+                            >
+                              {/* eslint-disable-next-line @next/next/no-img-element */}
+                              <img
+                                src={attachment.dataUrl}
+                                alt={attachment.name}
+                                className="h-28 w-full object-cover"
+                                loading="lazy"
+                                decoding="async"
+                              />
                             </a>
                           ))}
                         </div>
                       ) : null}
 
-                      <div className="whitespace-pre-wrap break-words text-[15px] leading-7">
+                      <div className="whitespace-pre-wrap break-words text-[15px] leading-relaxed">
                         {content}
-                        {isAssistant && isStreaming && !streamingText ? <span className="inline-block animate-pulse">▋</span> : null}
+                        {isStreaming && !content ? (
+                          <span className="inline-block h-4 w-2 rounded-xs bg-primary/70 animate-pulse align-middle" />
+                        ) : null}
                       </div>
                     </div>
                   </div>
                 );
               })}
+              <div ref={messagesEndRef} />
             </div>
-          </div>
+          )}
+        </div>
 
-          <div className="shrink-0 pt-2">
-            {attachments.length > 0 ? (
-              <div className="mx-auto mb-3 flex w-full max-w-3xl flex-wrap gap-2 px-4">
-                {attachments.map((attachment) => (
-                  <div key={attachment.id} className="flex items-center gap-2 rounded-full border border-white/10 bg-white/5 px-3 py-2">
-                    <span className="text-xs text-white/80 max-w-[12rem] truncate">{attachment.name}</span>
-                    <button type="button" onClick={() => removeAttachment(attachment.id)} className="text-white/55 hover:text-white" aria-label="Remove attachment">
-                      <span className="material-symbols-outlined text-[18px]">close</span>
+        {/* Sticky Composer Dock */}
+        <div className="shrink-0 border-t border-border-subtle bg-surface/80 backdrop-blur-md px-3 sm:px-6 pt-2.5 pb-3">
+          {attachments.length > 0 && (
+            <div className="mx-auto mb-2 flex w-full max-w-3xl flex-wrap gap-1.5">
+              {attachments.map((attachment) => (
+                <div
+                  key={attachment.id}
+                  className="flex items-center gap-1.5 rounded-full border border-border bg-surface-2 pl-3 pr-1.5 py-1"
+                >
+                  <span className="text-xs text-text-main max-w-[10rem] truncate">{attachment.name}</span>
+                  <button
+                    type="button"
+                    onClick={() => removeAttachment(attachment.id)}
+                    className="flex size-7 items-center justify-center rounded-full text-text-muted hover:text-text-main hover:bg-surface-3 transition-colors"
+                    aria-label={`Remove ${attachment.name}`}
+                  >
+                    <span aria-hidden="true" className="material-symbols-outlined text-[15px]">close</span>
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+
+          <div className="mx-auto w-full max-w-3xl">
+            <div className="rounded-2xl border border-border bg-surface p-2 shadow-[var(--shadow-soft)] focus-within:border-primary/50 focus-within:ring-2 focus-within:ring-brand-500/20 transition-[border-color,box-shadow] duration-[140ms]">
+              <textarea
+                value={draft}
+                onChange={(event) => setDraft(event.target.value)}
+                onKeyDown={handleKeyDown}
+                placeholder={activeModel ? `Message ${activeModel.name}…` : "Connect a provider to send a message"}
+                aria-label="Chat message"
+                rows={1}
+                className="w-full resize-none bg-transparent px-2.5 py-1.5 text-base sm:text-sm leading-6 text-text-main outline-none placeholder:text-text-muted/70 custom-scrollbar max-h-[25dvh] overflow-y-auto"
+              />
+
+              <div className="mt-1 flex items-center justify-between gap-2 px-1">
+                <div className="flex items-center gap-2 min-w-0">
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    disabled={!activeModel || loadingData}
+                    aria-label="Attach image"
+                    title="Attach image"
+                    className="flex size-11 sm:size-8 items-center justify-center rounded-xl text-text-muted hover:bg-surface-2 hover:text-text-main transition-colors duration-[140ms] disabled:opacity-40"
+                  >
+                    <span aria-hidden="true" className="material-symbols-outlined text-[20px]">attach_file</span>
+                  </button>
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept="image/*"
+                    multiple
+                    className="hidden"
+                    onChange={handleAttachFiles}
+                  />
+                  <span className="text-xs text-text-muted truncate hidden sm:inline">
+                    {activeModel ? activeModel.providerName : "No active model"}
+                  </span>
+                </div>
+
+                <div className="flex items-center gap-1.5">
+                  {isSending && (
+                    <button
+                      type="button"
+                      onClick={handleStop}
+                      aria-label="Stop generating"
+                      className="flex size-11 sm:size-8 items-center justify-center rounded-xl border border-red-500/30 bg-red-500/10 text-red-500 hover:bg-red-500/20 transition-colors duration-[140ms]"
+                    >
+                      <span aria-hidden="true" className="material-symbols-outlined text-[18px]">stop</span>
                     </button>
-                  </div>
-                ))}
-              </div>
-            ) : null}
-
-            <div className="mx-auto w-full max-w-3xl px-4 pb-2">
-              <div className="rounded-[26px] bg-[#2f2f2f] px-3 pt-3 pb-2 shadow-[0_0_15px_rgba(0,0,0,0.10)] ring-1 ring-white/5">
-                <textarea
-                  value={draft}
-                  onChange={(event) => setDraft(event.target.value)}
-                  onKeyDown={handleKeyDown}
-                  placeholder="Message AI"
-                  rows={1}
-                  className="w-full resize-none bg-transparent px-2 text-[15px] leading-6 text-white outline-none placeholder:text-white/40 custom-scrollbar max-h-[25vh] overflow-y-auto"
-                />
-
-                <div className="mt-2 flex items-center justify-between gap-3">
-                  <div className="flex items-center gap-2">
-                    <button type="button" onClick={() => fileInputRef.current?.click()} disabled={!activeModel || loadingData} className="p-2 text-white/50 hover:text-white transition rounded-full hover:bg-white/5">
-                      <span className="material-symbols-outlined text-[20px]">attach_file</span>
-                    </button>
-                    <input ref={fileInputRef} type="file" accept="image/*" multiple className="hidden" onChange={handleAttachFiles} />
-                    <span className="text-xs font-medium text-white/30 truncate max-w-[120px]">{activeModel ? activeModel.name : "No model"}</span>
-                  </div>
-
-                  <div className="flex items-center gap-2">
-                    {isSending ? (
-                      <button type="button" onClick={handleStop} className="p-2 text-white bg-white/10 hover:bg-white/20 transition rounded-full h-8 w-8 flex items-center justify-center">
-                        <span className="material-symbols-outlined text-[16px]">stop</span>
-                      </button>
-                    ) : null}
-                    <button onClick={sendMessage} disabled={!canSend} className={`h-8 w-8 rounded-full flex items-center justify-center transition ${canSend ? 'bg-white text-black hover:opacity-90' : 'bg-white/10 text-white/30 cursor-not-allowed'}`}>
-                      <span className="material-symbols-outlined text-[16px]">arrow_upward</span>
-                    </button>
-                  </div>
+                  )}
+                  <button
+                    type="button"
+                    onClick={sendMessage}
+                    disabled={!canSend}
+                    aria-label="Send message"
+                    className={cn(
+                      "flex size-11 sm:size-8 items-center justify-center rounded-xl transition-[background-color,transform,opacity] duration-[140ms] active:scale-[0.95]",
+                      canSend
+                        ? "bg-primary text-white hover:bg-brand-600 shadow-sm"
+                        : "bg-surface-2 text-text-muted cursor-not-allowed opacity-60"
+                    )}
+                  >
+                    <span aria-hidden="true" className="material-symbols-outlined text-[18px]">arrow_upward</span>
+                  </button>
                 </div>
               </div>
             </div>
           </div>
-
-          <p className="mx-auto mt-2 max-w-3xl px-4 pb-4 text-center text-[11px] text-white/30">
-            Model list is filtered from connected providers.
-          </p>
         </div>
       </div>
+
+      {/* Mobile Conversation History Sheet */}
+      <Drawer
+        isOpen={mobileHistoryOpen}
+        onClose={() => setMobileHistoryOpen(false)}
+        title="Conversations"
+        subtitle={`${sessionItems.length} saved locally`}
+        width="sm"
+        footer={
+          <Button fullWidth icon="add" onClick={handleNewChat} disabled={!activeModel}>
+            New Chat
+          </Button>
+        }
+      >
+        {renderSessionList()}
+      </Drawer>
+
+      {/* Searchable Model Picker Modal (Bottom sheet on mobile, dialog on desktop) */}
+      <Modal
+        isOpen={modelModalOpen}
+        onClose={() => {
+          setModelModalOpen(false);
+          setModelQuery("");
+        }}
+        title="Select Model"
+        size="xl"
+      >
+        <div className="flex flex-col gap-3">
+          <div className="relative">
+            <span aria-hidden="true" className="material-symbols-outlined pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[18px] text-text-muted">
+              search
+            </span>
+            <input
+              type="text"
+              value={modelQuery}
+              onChange={(e) => setModelQuery(e.target.value)}
+              placeholder="Filter models or providers…"
+              aria-label="Filter models"
+              autoFocus
+              className="h-11 sm:h-9 w-full rounded-[10px] border border-border bg-surface-2/70 pl-10 pr-3 text-base sm:text-sm text-text-main placeholder:text-text-muted/70 focus:border-primary/50 focus:bg-surface focus:outline-none focus:ring-2 focus:ring-brand-500/20"
+            />
+          </div>
+
+          {filteredProviderGroups.length === 0 ? (
+            <div className="py-8 text-center text-sm text-text-muted">
+              No matching models found.
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {filteredProviderGroups.map((group) => (
+                <div key={group.providerId} className="rounded-xl border border-border-subtle bg-bg-alt/40 p-2.5">
+                  <div className="flex items-center justify-between px-1.5 pb-2">
+                    <p className="text-xs font-semibold uppercase tracking-wide text-text-muted">
+                      {group.providerName}
+                    </p>
+                    <Badge size="sm" variant="default">{group.models.length}</Badge>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                    {group.models.map((model) => {
+                      const isActive = model.id === activeModel?.id;
+                      return (
+                        <button
+                          key={model.id}
+                          type="button"
+                          onClick={() => handleSelectModel(model.id)}
+                          className={cn(
+                            "flex items-center justify-between gap-2 rounded-xl border px-3 py-2.5 min-h-[44px] text-left transition-colors duration-[140ms]",
+                            isActive
+                              ? "border-primary/40 bg-primary/10 text-primary"
+                              : "border-border-subtle bg-surface hover:bg-surface-2 text-text-main"
+                          )}
+                        >
+                          <div className="min-w-0 flex-1">
+                            <p className="truncate text-sm font-medium">{model.name}</p>
+                            <p className="truncate text-[11px] font-mono text-text-muted">{model.requestModel}</p>
+                          </div>
+                          {isActive && (
+                            <span aria-hidden="true" className="material-symbols-outlined text-[18px] text-primary shrink-0">
+                              check_circle
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </Modal>
     </div>
   );
 }

@@ -1,22 +1,28 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
-import { readKeyPresets, upsertKeyPreset, deleteKeyPreset, subscribeKeyPresets } from "./cliEndpointPresets";
+import { useMemo, useState, useSyncExternalStore } from "react";
+import { readKeyPresets, getServerKeyPresetsSnapshot, upsertKeyPreset, deleteKeyPreset, subscribeKeyPresets } from "./cliEndpointPresets";
 
 const CUSTOM_VALUE = "__custom__";
 const SAVE_VALUE = "__save_key__";
 
 export default function ApiKeySelect({ value, onChange, apiKeys = [], cloudEnabled = false, className = "" }) {
-  const [savedKeys, setSavedKeys] = useState([]);
-  // Custom mode is sticky once the user types, so an emptied input doesn't jump back to a dropdown option
+  const savedKeys = useSyncExternalStore(subscribeKeyPresets, readKeyPresets, getServerKeyPresetsSnapshot);
+  // Custom mode is sticky once the user chooses "Custom..." or types, so an emptied input
+  // or a prefix matching an existing key doesn't snap back and unmount the input mid-typing.
   const [customMode, setCustomMode] = useState(false);
   const [customInput, setCustomInput] = useState("");
+  const [prevValue, setPrevValue] = useState(value);
 
-  useEffect(() => {
-    const sync = () => setSavedKeys(readKeyPresets());
-    sync();
-    return subscribeKeyPresets(sync);
-  }, []);
+  // If the parent externally resets/changes value to something other than what the user typed,
+  // exit sticky custom mode so the dropdown reflects the new external value.
+  if (value !== prevValue) {
+    setPrevValue(value);
+    if (customMode && value !== customInput) {
+      setCustomMode(false);
+      setCustomInput("");
+    }
+  }
 
   const options = useMemo(
     () => [
@@ -28,8 +34,8 @@ export default function ApiKeySelect({ value, onChange, apiKeys = [], cloudEnabl
   );
 
   // Derive the active option from value — no sync effects needed when the parent updates it
-  const matched = value ? options.find((o) => o.value === value || o.url === value) : null;
-  const mode = matched ? matched.value : (customMode || value ? CUSTOM_VALUE : (options[0]?.value ?? CUSTOM_VALUE));
+  const matched = !customMode && value ? options.find((o) => o.value === value || o.url === value) : null;
+  const mode = customMode ? CUSTOM_VALUE : (matched ? matched.value : (value ? CUSTOM_VALUE : (options[0]?.value ?? CUSTOM_VALUE)));
   const inputValue = customMode ? customInput : (value || "");
   const isSaved = typeof mode === "string" && mode.startsWith("saved:");
   const isCustom = mode === CUSTOM_VALUE;
@@ -39,7 +45,11 @@ export default function ApiKeySelect({ value, onChange, apiKeys = [], cloudEnabl
   const handleSelect = (e) => {
     const next = e.target.value;
     if (next === SAVE_VALUE) {
-      upsertKeyPreset((value || "").trim());
+      const saved = upsertKeyPreset((value || "").trim());
+      if (saved) {
+        setCustomMode(false);
+        setCustomInput("");
+      }
       return;
     }
     if (next === CUSTOM_VALUE) {
@@ -84,7 +94,7 @@ export default function ApiKeySelect({ value, onChange, apiKeys = [], cloudEnabl
         <select
           value={mode}
           onChange={handleSelect}
-          className="flex-1 min-w-0 px-2 py-2 bg-surface rounded text-xs border border-border focus:outline-none focus:ring-1 focus:ring-primary/50 sm:py-1.5"
+          className="flex-1 min-w-0 min-h-[44px] sm:min-h-0 px-2 py-2 bg-surface rounded text-xs border border-border focus:outline-none focus:ring-1 focus:ring-primary/50 sm:py-1.5"
         >
           {options.map((o) => (
             <option key={o.value} value={o.value}>{o.label}</option>
@@ -92,7 +102,7 @@ export default function ApiKeySelect({ value, onChange, apiKeys = [], cloudEnabl
           {canSave && <option value={SAVE_VALUE}>+ Save current as...</option>}
         </select>
         {isSaved && (
-          <button type="button" onClick={handleDeleteSaved} className="p-1 text-text-muted hover:text-red-500 rounded transition-colors shrink-0" title="Delete saved key">
+          <button type="button" onClick={handleDeleteSaved} className="flex size-11 sm:size-7 items-center justify-center text-text-muted hover:text-red-500 rounded transition-colors shrink-0" title="Delete saved key" aria-label="Delete saved key">
             <span className="material-symbols-outlined text-[14px]">delete</span>
           </button>
         )}
@@ -103,7 +113,7 @@ export default function ApiKeySelect({ value, onChange, apiKeys = [], cloudEnabl
           value={inputValue}
           onChange={handleCustomInput}
           placeholder="sk-..."
-          className="w-full min-w-0 px-2 py-2 bg-surface rounded border border-border text-xs focus:outline-none focus:ring-1 focus:ring-primary/50 sm:py-1.5"
+          className="w-full min-w-0 min-h-[44px] sm:min-h-0 px-2 py-2 bg-surface rounded border border-border text-xs focus:outline-none focus:ring-1 focus:ring-primary/50 sm:py-1.5"
         />
       )}
     </div>

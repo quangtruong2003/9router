@@ -12,19 +12,33 @@ import { getCurrentCodexProviderSettings, deriveProfileNameFromModel } from "./c
 
 export default function CodexToolCard({ tool, isExpanded, onToggle, baseUrl, apiKeys, activeProviders, cloudEnabled, initialStatus, tunnelEnabled, tunnelPublicUrl, tailscaleEnabled, tailscaleUrl }) {
   const [codexStatus, setCodexStatus] = useState(initialStatus || null);
+  const [prevInitialStatus, setPrevInitialStatus] = useState(initialStatus);
   const [checkingCodex, setCheckingCodex] = useState(false);
   const [applying, setApplying] = useState(false);
   const [restoring, setRestoring] = useState(false);
   const [message, setMessage] = useState(null);
   const [showInstallGuide, setShowInstallGuide] = useState(false);
-  const [selectedApiKey, setSelectedApiKey] = useState("");
-  const [selectedModel, setSelectedModel] = useState("");
-  const [subagentModel, setSubagentModel] = useState("");
+  const [selectedApiKey, setSelectedApiKey] = useState(() => {
+    const cfg = initialStatus?.config;
+    return cfg ? getCurrentCodexProviderSettings(cfg).apiKey : null;
+  });
+  const [selectedModel, setSelectedModel] = useState(() => {
+    const cfg = initialStatus?.config;
+    return cfg?.match(/^model\s*=\s*"([^"]+)"/m)?.[1] || "";
+  });
+  const [subagentModel, setSubagentModel] = useState(() => {
+    const cfg = initialStatus?.config;
+    return cfg?.match(/^default_subagent_model\s*=\s*"([^"]+)"/m)?.[1] || "";
+  });
   const [modalOpen, setModalOpen] = useState(false);
   const [subagentModalOpen, setSubagentModalOpen] = useState(false);
   const [modelAliases, setModelAliases] = useState({});
   const [showManualConfigModal, setShowManualConfigModal] = useState(false);
-  const [customBaseUrl, setCustomBaseUrl] = useState("");
+  const [customBaseUrl, setCustomBaseUrl] = useState(() => {
+    const cfg = initialStatus?.config;
+    return cfg ? getCurrentCodexProviderSettings(cfg).baseUrl : "";
+  });
+  const [prevSyncedConfig, setPrevSyncedConfig] = useState(initialStatus?.config || null);
   const [profiles, setProfiles] = useState([]);
   const [aliasInput, setAliasInput] = useState("");
   const [modelInput, setModelInput] = useState("");
@@ -33,37 +47,31 @@ export default function CodexToolCard({ tool, isExpanded, onToggle, baseUrl, api
   const [deletingProfile, setDeletingProfile] = useState(null);
   const [copiedCommand, setCopiedCommand] = useState("");
 
-  useEffect(() => {
-    fetchProfiles();
-  }, []);
+  // Render-phase sync when parent updates initialStatus
+  if (initialStatus && initialStatus !== prevInitialStatus) {
+    setPrevInitialStatus(initialStatus);
+    setCodexStatus(initialStatus);
+  }
 
-  useEffect(() => {
-    if (apiKeys?.length > 0 && !selectedApiKey && !codexStatus?.config) {
-      setSelectedApiKey(apiKeys[0].key);
-    }
-  }, [apiKeys, selectedApiKey, codexStatus?.config]);
+  // Sync only when config content changes so local form edits are retained.
+  const config = codexStatus?.config;
+  if (config && config !== prevSyncedConfig) {
+    setPrevSyncedConfig(config);
+    const { baseUrl, apiKey } = getCurrentCodexProviderSettings(config);
+    setCustomBaseUrl(baseUrl);
+    setSelectedApiKey(apiKey);
 
-  useEffect(() => {
-    if (initialStatus) setCodexStatus(initialStatus);
-  }, [initialStatus]);
+    const modelMatch = config.match(/^model\s*=\s*"([^"]+)"/m);
+    if (modelMatch) setSelectedModel(modelMatch[1]);
 
-  useEffect(() => {
-    if (isExpanded) {
-      if (!codexStatus) checkCodexStatus();
-      fetchModelAliases();
-      fetchProfiles();
-    }
-  }, [isExpanded]);
+    // Parse subagent settings
+    const subagentModelMatch = config.match(/^default_subagent_model\s*=\s*"([^"]+)"/m);
+    if (subagentModelMatch) setSubagentModel(subagentModelMatch[1]);
+  }
 
-  const fetchModelAliases = async () => {
-    try {
-      const res = await fetch("/api/models/alias");
-      const data = await res.json();
-      if (res.ok) setModelAliases(data.aliases || {});
-    } catch (error) {
-      console.log("Error fetching model aliases:", error);
-    }
-  };
+  const effectiveSelectedApiKey = selectedApiKey !== null
+    ? selectedApiKey
+    : (!codexStatus?.config ? (apiKeys?.[0]?.key || "") : "");
 
   const fetchProfiles = async () => {
     try {
@@ -74,6 +82,46 @@ export default function CodexToolCard({ tool, isExpanded, onToggle, baseUrl, api
       console.log("Error fetching codex profiles:", error);
     }
   };
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetch("/api/cli-tools/codex-profiles");
+        const data = await res.json();
+        if (res.ok && !cancelled) setProfiles(data.profiles || []);
+      } catch (error) {
+        console.log("Error fetching codex profiles:", error);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, []);
+
+  useEffect(() => {
+    if (!isExpanded || codexStatus) return;
+    let cancelled = false;
+    fetch("/api/cli-tools/codex-settings", { cache: "no-store" })
+      .then((res) => res.json())
+      .then((data) => { if (!cancelled) setCodexStatus(data); })
+      .catch((error) => { if (!cancelled) setCodexStatus({ installed: false, error: error.message }); });
+    return () => { cancelled = true; };
+  }, [isExpanded, codexStatus]);
+
+  useEffect(() => {
+    if (!isExpanded) return;
+    let cancelled = false;
+    Promise.all([
+      fetch("/api/models/alias")
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data) => { if (data && !cancelled) setModelAliases(data.aliases || {}); })
+        .catch((error) => { console.log("Error fetching model aliases:", error); }),
+      fetch("/api/cli-tools/codex-profiles")
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data) => { if (data && !cancelled) setProfiles(data.profiles || []); })
+        .catch((error) => { console.log("Error fetching codex profiles:", error); }),
+    ]);
+    return () => { cancelled = true; };
+  }, [isExpanded]);
 
   const handleModelSelectForAlias = (model) => {
     setProfileModalOpen(false);
@@ -142,23 +190,6 @@ export default function CodexToolCard({ tool, isExpanded, onToggle, baseUrl, api
     }
   };
 
-  // Sync only when config content changes so local form edits are retained.
-  useEffect(() => {
-    const config = codexStatus?.config;
-    if (config) {
-      const { baseUrl, apiKey } = getCurrentCodexProviderSettings(config);
-      setCustomBaseUrl(baseUrl);
-      setSelectedApiKey(apiKey);
-
-      const modelMatch = config.match(/^model\s*=\s*"([^"]+)"/m);
-      if (modelMatch) setSelectedModel(modelMatch[1]);
-
-      // Parse subagent settings
-      const subagentModelMatch = config.match(/^default_subagent_model\s*=\s*"([^"]+)"/m);
-      if (subagentModelMatch) setSubagentModel(subagentModelMatch[1]);
-    }
-  }, [codexStatus?.config]);
-
   const currentBaseUrl = getCurrentCodexProviderSettings(codexStatus?.config).baseUrl;
 
   const getConfigStatus = () => {
@@ -195,9 +226,9 @@ export default function CodexToolCard({ tool, isExpanded, onToggle, baseUrl, api
     setMessage(null);
     try {
       // Use sk_9router for localhost if no key, otherwise use selected key
-      const keyToUse = (selectedApiKey && selectedApiKey.trim())
-        ? selectedApiKey
-        : (!cloudEnabled ? "sk_9router" : selectedApiKey);
+      const keyToUse = (effectiveSelectedApiKey && effectiveSelectedApiKey.trim())
+        ? effectiveSelectedApiKey
+        : (!cloudEnabled ? "sk_9router" : effectiveSelectedApiKey);
 
       const res = await fetch("/api/cli-tools/codex-settings", {
         method: "POST",
@@ -233,6 +264,7 @@ export default function CodexToolCard({ tool, isExpanded, onToggle, baseUrl, api
       const data = await res.json();
       if (res.ok) {
         setMessage({ type: "success", text: "Settings reset successfully!" });
+        setSelectedApiKey(null);
         setSelectedModel("");
         setSubagentModel("");
         checkCodexStatus();
@@ -256,8 +288,8 @@ export default function CodexToolCard({ tool, isExpanded, onToggle, baseUrl, api
   };
 
   const getManualConfigs = () => {
-    const keyToUse = (selectedApiKey && selectedApiKey.trim())
-      ? selectedApiKey
+    const keyToUse = (effectiveSelectedApiKey && effectiveSelectedApiKey.trim())
+      ? effectiveSelectedApiKey
       : (!cloudEnabled ? "sk_9router" : "<API_KEY_FROM_DASHBOARD>");
 
     const effectiveSubagentModel = subagentModel || selectedModel;
@@ -308,7 +340,7 @@ default_subagent_model = "${effectiveSubagentModel}"
 
       {isExpanded && (
         <div className="mt-4 pt-4 border-t border-border flex flex-col gap-4">
-          {checkingCodex && (
+          {(checkingCodex || !codexStatus) && (
             <div className="flex items-center gap-2 text-text-muted">
               <span className="material-symbols-outlined animate-spin">progress_activity</span>
               <span>Checking Codex CLI...</span>
@@ -393,7 +425,7 @@ default_subagent_model = "${effectiveSubagentModel}"
                 <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-[8rem_auto_1fr_auto] sm:items-center sm:gap-2">
                   <span className="text-xs font-semibold text-text-main sm:text-right sm:text-sm">API Key</span>
                   <span className="material-symbols-outlined hidden text-text-muted text-[14px] sm:inline">arrow_forward</span>
-                  <ApiKeySelect value={selectedApiKey} onChange={setSelectedApiKey} apiKeys={apiKeys} cloudEnabled={cloudEnabled} />
+                  <ApiKeySelect value={effectiveSelectedApiKey} onChange={setSelectedApiKey} apiKeys={apiKeys} cloudEnabled={cloudEnabled} />
                 </div>
 
                 {/* Model */}
@@ -401,10 +433,10 @@ default_subagent_model = "${effectiveSubagentModel}"
                   <span className="text-xs font-semibold text-text-main sm:text-right sm:text-sm">Model</span>
                   <span className="material-symbols-outlined hidden text-text-muted text-[14px] sm:inline">arrow_forward</span>
                   <div className="relative w-full min-w-0">
-                    <input type="text" value={selectedModel} onChange={(e) => setSelectedModel(e.target.value)} placeholder="provider/model-id" className="w-full min-w-0 pl-2 pr-7 py-2 bg-surface rounded border border-border text-xs focus:outline-none focus:ring-1 focus:ring-primary/50 sm:py-1.5" />
-                    {selectedModel && <button onClick={() => setSelectedModel("")} className="absolute right-1 top-1/2 -translate-y-1/2 p-0.5 text-text-muted hover:text-red-500 rounded transition-colors" title="Clear"><span className="material-symbols-outlined text-[14px]">close</span></button>}
+                    <input type="text" value={selectedModel} onChange={(e) => setSelectedModel(e.target.value)} placeholder="provider/model-id" className="w-full min-w-0 min-h-[44px] sm:min-h-0 pl-2 pr-11 sm:pr-7 py-2 bg-surface rounded border border-border text-xs focus:outline-none focus:ring-1 focus:ring-primary/50 sm:py-1.5" />
+                    {selectedModel && <button type="button" onClick={() => setSelectedModel("")} aria-label="Clear model" className="absolute right-0 sm:right-1 top-1/2 -translate-y-1/2 flex size-11 sm:size-6 items-center justify-center text-text-muted hover:text-red-500 rounded transition-colors" title="Clear"><span className="material-symbols-outlined text-[14px]">close</span></button>}
                   </div>
-                  <button onClick={() => setModalOpen(true)} disabled={!activeProviders?.length} className={`w-full sm:w-auto rounded border px-2 py-2 text-xs transition-colors sm:py-1.5 whitespace-nowrap sm:shrink-0 ${activeProviders?.length ? "bg-surface border-border text-text-main hover:border-primary cursor-pointer" : "opacity-50 cursor-not-allowed border-border"}`}>Select Model</button>
+                  <button type="button" onClick={() => setModalOpen(true)} disabled={!activeProviders?.length} className={`w-full min-h-[44px] sm:min-h-0 sm:w-auto rounded border px-3 sm:px-2 py-2 text-xs transition-colors sm:py-1.5 whitespace-nowrap sm:shrink-0 ${activeProviders?.length ? "bg-surface border-border text-text-main hover:border-primary cursor-pointer" : "opacity-50 cursor-not-allowed border-border"}`}>Select Model</button>
                 </div>
 
                 {/* Subagent Model */}
@@ -417,12 +449,14 @@ default_subagent_model = "${effectiveSubagentModel}"
                       value={subagentModel}
                       onChange={(e) => setSubagentModel(e.target.value)}
                       placeholder={selectedModel || "provider/model-id (defaults to main model)"}
-                      className="w-full min-w-0 pl-2 pr-7 py-2 bg-surface rounded border border-border text-xs focus:outline-none focus:ring-1 focus:ring-primary/50 sm:py-1.5"
+                      className="w-full min-w-0 min-h-[44px] sm:min-h-0 pl-2 pr-11 sm:pr-7 py-2 bg-surface rounded border border-border text-xs focus:outline-none focus:ring-1 focus:ring-primary/50 sm:py-1.5"
                     />
                     {subagentModel && (
                       <button
+                        type="button"
                         onClick={() => setSubagentModel("")}
-                        className="absolute right-1 top-1/2 -translate-y-1/2 p-0.5 text-text-muted hover:text-red-500 rounded transition-colors"
+                        aria-label="Clear subagent model"
+                        className="absolute right-0 sm:right-1 top-1/2 -translate-y-1/2 flex size-11 sm:size-6 items-center justify-center text-text-muted hover:text-red-500 rounded transition-colors"
                         title="Clear (will use main model)"
                       >
                         <span className="material-symbols-outlined text-[14px]">close</span>
@@ -430,9 +464,10 @@ default_subagent_model = "${effectiveSubagentModel}"
                     )}
                   </div>
                   <button
+                    type="button"
                     onClick={() => setSubagentModalOpen(true)}
                     disabled={!activeProviders?.length}
-                    className={`w-full sm:w-auto rounded border px-2 py-2 text-xs transition-colors sm:py-1.5 whitespace-nowrap sm:shrink-0 ${activeProviders?.length ? "bg-surface border-border text-text-main hover:border-primary cursor-pointer" : "opacity-50 cursor-not-allowed border-border"}`}
+                    className={`w-full min-h-[44px] sm:min-h-0 sm:w-auto rounded border px-3 sm:px-2 py-2 text-xs transition-colors sm:py-1.5 whitespace-nowrap sm:shrink-0 ${activeProviders?.length ? "bg-surface border-border text-text-main hover:border-primary cursor-pointer" : "opacity-50 cursor-not-allowed border-border"}`}
                   >
                     Select Model
                   </button>
@@ -447,7 +482,7 @@ default_subagent_model = "${effectiveSubagentModel}"
               )}
 
               <div className="grid grid-cols-1 gap-2 sm:flex sm:items-center">
-                <Button variant="primary" size="sm" onClick={handleApplySettings} disabled={(!selectedApiKey && (cloudEnabled && apiKeys.length > 0)) || !selectedModel} loading={applying}>
+                <Button variant="primary" size="sm" onClick={handleApplySettings} disabled={(!effectiveSelectedApiKey && (cloudEnabled && apiKeys.length > 0)) || !selectedModel} loading={applying}>
                   <span className="material-symbols-outlined text-[14px] mr-1">save</span>Apply
                 </Button>
                 <Button variant="outline" size="sm" onClick={handleResetSettings} disabled={restoring} loading={restoring}>
@@ -482,7 +517,7 @@ default_subagent_model = "${effectiveSubagentModel}"
                       value={aliasInput}
                       onChange={(e) => setAliasInput(e.target.value.toLowerCase().replace(/[^a-z0-9_-]/g, ""))}
                       placeholder="Alias (e.g. claude)"
-                      className="w-full min-w-0 px-2.5 py-1.5 bg-surface rounded border border-border text-xs font-mono focus:outline-none focus:ring-1 focus:ring-primary/50"
+                      className="w-full min-w-0 min-h-[44px] sm:min-h-0 px-2.5 py-1.5 bg-surface rounded border border-border text-xs font-mono focus:outline-none focus:ring-1 focus:ring-primary/50"
                       onKeyDown={(e) => e.key === "Enter" && handleAddProfileWithAlias()}
                     />
                     <div className="relative w-full min-w-0">
@@ -496,13 +531,15 @@ default_subagent_model = "${effectiveSubagentModel}"
                           setAliasInput(deriveProfileNameFromModel(provider, profiles.map((p) => p.name)));
                         }}
                         placeholder="provider/model-id"
-                        className="w-full min-w-0 pl-2.5 pr-7 py-1.5 bg-surface rounded border border-border text-xs focus:outline-none focus:ring-1 focus:ring-primary/50"
+                        className="w-full min-w-0 min-h-[44px] sm:min-h-0 pl-2.5 pr-11 sm:pr-7 py-1.5 bg-surface rounded border border-border text-xs focus:outline-none focus:ring-1 focus:ring-primary/50"
                         onKeyDown={(e) => e.key === "Enter" && handleAddProfileWithAlias()}
                       />
                       {modelInput && (
                         <button
+                          type="button"
                           onClick={() => setModelInput("")}
-                          className="absolute right-1 top-1/2 -translate-y-1/2 p-0.5 text-text-muted hover:text-red-500 rounded transition-colors"
+                          aria-label="Clear additional model"
+                          className="absolute right-0 sm:right-1 top-1/2 -translate-y-1/2 flex size-11 sm:size-6 items-center justify-center text-text-muted hover:text-red-500 rounded transition-colors"
                           title="Clear"
                         >
                           <span className="material-symbols-outlined text-[14px]">close</span>
@@ -510,9 +547,10 @@ default_subagent_model = "${effectiveSubagentModel}"
                       )}
                     </div>
                     <button
+                      type="button"
                       onClick={() => setProfileModalOpen(true)}
                       disabled={!activeProviders?.length}
-                      className={`w-full sm:w-auto rounded border px-2.5 py-1.5 text-xs transition-colors whitespace-nowrap sm:shrink-0 ${
+                      className={`w-full min-h-[44px] sm:min-h-0 sm:w-auto rounded border px-3 sm:px-2.5 py-2 sm:py-1.5 text-xs transition-colors whitespace-nowrap sm:shrink-0 ${
                         activeProviders?.length
                           ? "bg-surface border-border text-text-main hover:border-primary cursor-pointer"
                           : "opacity-50 cursor-not-allowed border-border"
@@ -526,7 +564,7 @@ default_subagent_model = "${effectiveSubagentModel}"
                       onClick={handleAddProfileWithAlias}
                       disabled={!aliasInput.trim() || !modelInput.trim() || creatingProfile}
                       loading={creatingProfile}
-                      className="!h-7.5 whitespace-nowrap"
+                      className="sm:!h-7.5 whitespace-nowrap"
                     >
                       <span className="material-symbols-outlined text-[15px] mr-1">add</span>
                       Add
@@ -570,7 +608,7 @@ default_subagent_model = "${effectiveSubagentModel}"
                           <div className="flex items-center gap-1 shrink-0">
                             <button
                               onClick={() => handleCopyCommand(p.command)}
-                              className={`flex items-center gap-1 px-2 py-1 rounded text-[11px] font-mono border transition-all ${
+                              className={`flex items-center gap-1 px-2 py-1 rounded text-[11px] font-mono border transition-colors duration-[140ms] ${
                                 isCopied
                                   ? "bg-green-500/10 border-green-500/30 text-green-600 dark:text-green-400"
                                   : "bg-surface border-border text-text-muted hover:text-text-main hover:border-primary/50 cursor-pointer"

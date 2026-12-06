@@ -12,9 +12,9 @@ const variants = {
 };
 
 const sizes = {
-  xs: "h-6 px-2.5 text-[11px] rounded-[6px] gap-1.5",
-  sm: "h-7 px-3 text-xs rounded-[8px]",
-  md: "h-9 px-4 text-sm rounded-[10px]",
+  xs: "min-h-[44px] sm:min-h-0 sm:h-6 px-3 sm:px-2.5 text-xs sm:text-[11px] rounded-[8px] sm:rounded-[6px] gap-1.5",
+  sm: "min-h-[44px] sm:min-h-0 sm:h-7 px-3.5 sm:px-3 text-xs rounded-[9px] sm:rounded-[8px]",
+  md: "min-h-[44px] sm:min-h-0 sm:h-9 px-4 text-sm rounded-[10px]",
   lg: "h-11 px-6 text-sm rounded-[10px]",
 };
 
@@ -33,8 +33,10 @@ export default function Button({
   return (
     <button
       className={cn(
-        "inline-flex items-center justify-center gap-2 font-semibold transition-all duration-150 ease-out cursor-pointer",
+        "inline-flex items-center justify-center gap-2 font-semibold cursor-pointer",
+        "transition-[background-color,border-color,color,transform,opacity] duration-[140ms] ease-[var(--ease-out-expo)]",
         "active:scale-[0.97] disabled:opacity-50 disabled:cursor-not-allowed disabled:active:scale-100",
+        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/35",
         variants[variant],
         sizes[size],
         fullWidth && "w-full",
@@ -44,13 +46,13 @@ export default function Button({
       {...props}
     >
       {loading ? (
-        <span className={cn("material-symbols-outlined animate-spin", size === "xs" ? "text-[14px]" : "text-[18px]")}>progress_activity</span>
+        <span aria-hidden="true" className={cn("material-symbols-outlined animate-spin", size === "xs" ? "text-[14px]" : "text-[18px]")}>progress_activity</span>
       ) : icon ? (
-        <span className={cn("material-symbols-outlined", size === "xs" ? "text-[14px]" : "text-[18px]")}>{icon}</span>
+        <span aria-hidden="true" className={cn("material-symbols-outlined", size === "xs" ? "text-[14px]" : "text-[18px]")}>{icon}</span>
       ) : null}
       {children}
       {iconRight && !loading && (
-        <span className={cn("material-symbols-outlined", size === "xs" ? "text-[14px]" : "text-[18px]")}>{iconRight}</span>
+        <span aria-hidden="true" className={cn("material-symbols-outlined", size === "xs" ? "text-[14px]" : "text-[18px]")}>{iconRight}</span>
       )}
     </button>
   );

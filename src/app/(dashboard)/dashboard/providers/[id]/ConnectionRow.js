@@ -7,7 +7,7 @@ import PropTypes from "prop-types";
 import { Badge, Toggle, Tooltip } from "@/shared/components";
 import CooldownTimer from "./CooldownTimer";
 
-export default function ConnectionRow({ connection, proxyPools, isOAuth, isFirst, isLast, onMoveUp, onMoveDown, onToggleActive, onUpdateProxy, onEdit, onDelete, oneByOneStatus = null, autoPing = null }) {
+export default function ConnectionRow({ connection, proxyPools, isOAuth, isFirst, isLast, onMoveUp, onMoveDown, onToggleActive, onUpdateProxy, onEdit, onDelete, onTest = null, isTesting = false, onClearCooldown = null, clearingCooldown = false, oneByOneStatus = null, autoPing = null }) {
   const [showProxyDropdown, setShowProxyDropdown] = useState(false);
   const [updatingProxy, setUpdatingProxy] = useState(false);
   const proxyDropdownRef = useRef(null);
@@ -131,32 +131,28 @@ export default function ConnectionRow({ connection, proxyPools, isOAuth, isFirst
       ? connection.displayName.trim()
       : null;
 
-  // Use useState + useEffect for impure Date.now() to avoid calling during render
-  const [isCooldown, setIsCooldown] = useState(false);
-
-  // Get earliest model lock timestamp (useEffect handles the Date.now() comparison)
-  const modelLockUntil = Object.entries(connection)
-    .filter(([k]) => k.startsWith("modelLock_"))
-    .map(([, v]) => v)
-    .filter(v => !!v)
-    .sort()[0] || null;
+  // Track earliest ACTIVE (future) model lock timestamp via useEffect (avoids Date.now() during render)
+  const [activeCooldownUntil, setActiveCooldownUntil] = useState(null);
+  const isCooldown = !!activeCooldownUntil;
 
   useEffect(() => {
     const checkCooldown = () => {
+      const now = Date.now();
       const until = Object.entries(connection)
         .filter(([k]) => k.startsWith("modelLock_"))
         .map(([, v]) => v)
-        .filter(v => v && new Date(v).getTime() > Date.now())
+        .filter((v) => v && new Date(v).getTime() > now)
         .sort()[0] || null;
-      setIsCooldown(!!until);
+      setActiveCooldownUntil(until);
     };
 
     checkCooldown();
-    const interval = modelLockUntil ? setInterval(checkCooldown, 1000) : null;
+    const hasAnyLock = Object.entries(connection).some(([k, v]) => k.startsWith("modelLock_") && !!v);
+    const interval = hasAnyLock ? setInterval(checkCooldown, 1000) : null;
     return () => {
       if (interval) clearInterval(interval);
     };
-  }, [modelLockUntil]);
+  }, [connection]);
 
   // Determine effective status (override unavailable if cooldown expired)
   const effectiveStatus = (connection.testStatus === "unavailable" && !isCooldown)
@@ -222,7 +218,22 @@ export default function ConnectionRow({ connection, proxyPools, isOAuth, isFirst
                 Proxy
               </Badge>
             )}
-            {isCooldown && connection.isActive !== false && <CooldownTimer until={modelLockUntil} />}
+            {isCooldown && connection.isActive !== false && (
+              <span className="inline-flex items-center gap-1">
+                <CooldownTimer until={activeCooldownUntil} />
+                {onClearCooldown && (
+                  <button
+                    type="button"
+                    onClick={onClearCooldown}
+                    disabled={clearingCooldown}
+                    title="Clear cooldown immediately"
+                    className="rounded border border-amber-500/35 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-amber-600 hover:bg-amber-500/20 dark:text-amber-400 transition-colors disabled:opacity-50"
+                  >
+                    {clearingCooldown ? "..." : "Clear"}
+                  </button>
+                )}
+              </span>
+            )}
             {connection.lastError && connection.isActive !== false && (
               <span className="max-w-full truncate text-xs text-red-500 sm:max-w-[300px]" title={connection.lastError}>
                 {connection.lastError}
@@ -258,7 +269,21 @@ export default function ConnectionRow({ connection, proxyPools, isOAuth, isFirst
         </div>
       </div>
       <div className="flex w-full items-center justify-between gap-2 sm:w-auto sm:justify-end">
-        <div className="grid flex-1 grid-cols-3 gap-1 sm:flex sm:flex-none">
+        <div className="flex flex-1 flex-wrap items-center gap-1 sm:flex-none">
+          {onTest && (
+            <button
+              type="button"
+              onClick={onTest}
+              disabled={isTesting}
+              title="Test this connection"
+              className="flex flex-col items-center rounded px-2 py-1 text-text-muted hover:bg-black/5 hover:text-primary dark:hover:bg-white/5 transition-colors disabled:opacity-50"
+            >
+              <span aria-hidden="true" className={`material-symbols-outlined text-[18px] ${isTesting ? "animate-spin text-primary" : ""}`}>
+                {isTesting ? "progress_activity" : "science"}
+              </span>
+              <span className="text-[10px] leading-tight">{isTesting ? "Testing" : "Test"}</span>
+            </button>
+          )}
           {/* Proxy button with inline dropdown */}
           {(proxyPools || []).length > 0 && (
             <div>
@@ -359,6 +384,10 @@ ConnectionRow.propTypes = {
   onUpdateProxy: PropTypes.func,
   onEdit: PropTypes.func.isRequired,
   onDelete: PropTypes.func.isRequired,
+  onTest: PropTypes.func,
+  isTesting: PropTypes.bool,
+  onClearCooldown: PropTypes.func,
+  clearingCooldown: PropTypes.bool,
   oneByOneStatus: PropTypes.shape({
     state: PropTypes.string,
     error: PropTypes.string,
