@@ -1,28 +1,19 @@
 "use client";
 
 import { useState, useSyncExternalStore } from "react";
-import { LOCALE_COOKIE, normalizeLocale } from "@/i18n/config";
+import { getPreferredLocale } from "@/i18n/preference";
 import { LOCALE_FLAGS } from "@/shared/constants/locales";
 import LanguageSwitcher from "./LanguageSwitcher";
-
-function getLocaleFromCookie() {
-  if (typeof document === "undefined") return "en";
-  const cookie = document.cookie
-    .split(";")
-    .find((c) => c.trim().startsWith(`${LOCALE_COOKIE}=`));
-  const value = cookie ? decodeURIComponent(cookie.split("=")[1]) : "en";
-  return normalizeLocale(value);
-}
 
 export default function HeaderLanguage() {
   const [open, setOpen] = useState(false);
   const [overrideLocale, setOverrideLocale] = useState(null);
-  const cookieLocale = useSyncExternalStore(
+  const preferredLocale = useSyncExternalStore(
     () => () => {},
-    getLocaleFromCookie,
+    getPreferredLocale,
     () => "en",
   );
-  const locale = overrideLocale || cookieLocale;
+  const locale = overrideLocale || preferredLocale;
 
   return (
     <>

@@ -1,18 +1,10 @@
 "use client";
 
 import { useState, useSyncExternalStore } from "react";
-import { LOCALES, LOCALE_COOKIE, normalizeLocale } from "@/i18n/config";
+import { LOCALES } from "@/i18n/config";
+import { getPreferredLocale, savePreferredLocale } from "@/i18n/preference";
 import { reloadTranslations } from "@/i18n/runtime";
 import Modal from "./Modal";
-
-function getLocaleFromCookie() {
-  if (typeof document === "undefined") return "en";
-  const cookie = document.cookie
-    .split(";")
-    .find((c) => c.trim().startsWith(`${LOCALE_COOKIE}=`));
-  const value = cookie ? decodeURIComponent(cookie.split("=")[1]) : "en";
-  return normalizeLocale(value);
-}
 
 // Locale display names and flags - will be translated by runtime i18n
 const getLocaleInfo = (locale) => {
@@ -58,12 +50,12 @@ const getLocaleInfo = (locale) => {
 
 export default function LanguageSwitcher({ className = "", isOpen: controlledOpen, onClose, hideTrigger = false }) {
   const [overrideLocale, setOverrideLocale] = useState(null);
-  const cookieLocale = useSyncExternalStore(
+  const preferredLocale = useSyncExternalStore(
     () => () => {},
-    getLocaleFromCookie,
+    getPreferredLocale,
     () => "en",
   );
-  const locale = overrideLocale || cookieLocale;
+  const locale = overrideLocale || preferredLocale;
   const [isPending, setIsPending] = useState(false);
   const [internalOpen, setInternalOpen] = useState(false);
 
@@ -82,11 +74,7 @@ export default function LanguageSwitcher({ className = "", isOpen: controlledOpe
 
     setIsPending(true);
     try {
-      await fetch("/api/locale", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ locale: nextLocale }),
-      });
+      await savePreferredLocale(nextLocale);
       
       // Reload translations without full page reload
       await reloadTranslations();

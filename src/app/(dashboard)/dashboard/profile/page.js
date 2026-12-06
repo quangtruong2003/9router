@@ -8,20 +8,11 @@ import LanguageSwitcher from "@/shared/components/LanguageSwitcher";
 import { useTheme } from "@/shared/hooks/useTheme";
 import { cn } from "@/shared/utils/cn";
 import { APP_CONFIG } from "@/shared/constants/config";
-import { LOCALE_COOKIE, normalizeLocale } from "@/i18n/config";
+import { getPreferredLocale } from "@/i18n/preference";
 import { LOCALE_FLAGS } from "@/shared/constants/locales";
 import useSettingsStore from "@/store/settingsStore";
 
 const useIsoLayoutEffect = typeof window === "undefined" ? useEffect : useLayoutEffect;
-
-function getLocaleFromCookie() {
-  if (typeof document === "undefined") return "en";
-  const cookie = document.cookie
-    .split(";")
-    .find((c) => c.trim().startsWith(`${LOCALE_COOKIE}=`));
-  const value = cookie ? decodeURIComponent(cookie.split("=")[1]) : "en";
-  return normalizeLocale(value);
-}
 
 const SETTINGS_SECTIONS = [
   { id: "general", label: "General & Backup", shortLabel: "General", icon: "tune", desc: "Theme, language & DB backup" },
@@ -51,7 +42,13 @@ const SSO_PROTOCOL_OPTIONS = [
 export default function ProfilePage() {
   const { theme, setTheme } = useTheme();
   const [activeSection, setActiveSection] = useState("general");
-  const [locale, setLocale] = useState(() => getLocaleFromCookie());
+  const [localeOverride, setLocale] = useState(null);
+  const preferredLocale = useSyncExternalStore(
+    () => () => {},
+    getPreferredLocale,
+    () => "en",
+  );
+  const locale = localeOverride || preferredLocale;
   const [langOpen, setLangOpen] = useState(false);
   const [shutdownOpen, setShutdownOpen] = useState(false);
   const [isShuttingDown, setIsShuttingDown] = useState(false);
