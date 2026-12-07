@@ -27,8 +27,10 @@ export default function APIPageClient({ machineId }) {
   const [initialSettings] = useState(() => useSettingsStore.getState().settings);
   const [keys, setKeys] = useState(() => initialCache?.keys || []);
   const [loading, setLoading] = useState(() => !initialCache);
+  const [loadError, setLoadError] = useState(null);
   const [showAddModal, setShowAddModal] = useState(false);
   const [newKeyName, setNewKeyName] = useState("");
+  const [creatingKey, setCreatingKey] = useState(false);
   const [createdKey, setCreatedKey] = useState(null);
   const [confirmState, setConfirmState] = useState(null);
   const [editingKeyId, setEditingKeyId] = useState(null);
@@ -130,7 +132,7 @@ export default function APIPageClient({ machineId }) {
     try {
       const statusRes = await fetch("/api/tunnel/status", { cache: "no-store" });
       if (!statusRes.ok) return;
-      const data = await statusRes.json();
+      const data = await statusRes.json().catch(() => ({}));
       const tEnabled = data.tunnel?.settingsEnabled ?? data.tunnel?.enabled ?? false;
       const tUrl = data.tunnel?.tunnelUrl || "";
       setTunnelUrl(tUrl);
@@ -146,12 +148,13 @@ export default function APIPageClient({ machineId }) {
     } catch { /* ignore poll errors */ }
   }, [updateReachable]);
 
-  const loadSettings = useCallback(async () => {
+  const loadSettings = useCallback(async ({ signal } = {}) => {
     try {
       const [settingsData, statusRes] = await Promise.all([
         useSettingsStore.getState().fetchSettings(),
-        fetch("/api/tunnel/status", { cache: "no-store" })
+        fetch("/api/tunnel/status", { cache: "no-store", signal })
       ]);
+      if (signal?.aborted) return;
       if (settingsData) {
         setRequireApiKey(settingsData.requireApiKey || false);
         setRequireLogin(settingsData.requireLogin !== false);
@@ -159,7 +162,8 @@ export default function APIPageClient({ machineId }) {
         setTunnelDashboardAccess(settingsData.tunnelDashboardAccess || false);
       }
       if (statusRes.ok) {
-        const data = await statusRes.json();
+        const data = await statusRes.json().catch(() => ({}));
+        if (signal?.aborted) return;
         const tEnabled = data.tunnel?.settingsEnabled ?? data.tunnel?.enabled ?? false;
         const tUrl = data.tunnel?.tunnelUrl || "";
         setTunnelUrl(tUrl);
@@ -184,55 +188,81 @@ export default function APIPageClient({ machineId }) {
         });
       }
     } catch (error) {
-      console.log("Error loading settings:", error);
+      if (error?.name !== "AbortError") console.log("Error loading settings:", error);
     } finally {
-      setTunnelChecking(false);
+      if (!signal?.aborted) setTunnelChecking(false);
     }
   }, [updateReachable]);
 
-  const fetchData = useCallback(async () => {
+  const syncEndpointKeysCache = useCallback((nextKeys) => {
+    setCachedPageData("endpoint", {
+      ...(getCachedPageData("endpoint") || {}),
+      keys: nextKeys,
+    });
+  }, []);
+
+  const fetchData = useCallback(async ({ signal } = {}) => {
     try {
       const fetchKeys = async () => {
-        const res = await fetch("/api/keys");
-        if (!res.ok) return [];
-        const data = await res.json();
-        return data.keys || [];
+        const res = await fetch("/api/keys", { cache: "no-store", signal });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new Error(data.error || "Failed to load API keys");
+        }
+        return Array.isArray(data.keys) ? data.keys : [];
       };
 
       let existing = await fetchKeys();
-      // Auto-provision a default key for first-time users so the endpoint works out of the box.
+      // Auto-provision a default key only when GET /api/keys succeeded with an empty list.
       if (existing.length === 0) {
         try {
           const createRes = await fetch("/api/keys", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ name: "Default Key" }),
+            signal,
           });
           if (createRes.ok) existing = await fetchKeys();
-        } catch { /* fall through to empty render */ }
+        } catch (createErr) {
+          if (createErr?.name === "AbortError") throw createErr;
+          /* fall through to empty render */
+        }
       }
+      if (signal?.aborted) return;
+      setLoadError(null);
       setKeys(existing);
-      setCachedPageData("endpoint", {
-        ...(getCachedPageData("endpoint") || {}),
-        keys: existing,
-      });
+      syncEndpointKeysCache(existing);
     } catch (error) {
+      if (error?.name === "AbortError") return;
       console.log("Error fetching data:", error);
+      setLoadError("Failed to load API keys. Please try again.");
     }
-  }, []);
+  }, [syncEndpointKeysCache]);
+
+  const handleRetryLoad = useCallback(async () => {
+    setLoading(true);
+    setLoadError(null);
+    try {
+      await Promise.all([fetchData(), loadSettings()]);
+    } finally {
+      setLoading(false);
+    }
+  }, [fetchData, loadSettings]);
 
   useEffect(() => {
-    let active = true;
+    const controller = new AbortController();
     const init = async () => {
-      if (!active) return;
       try {
-        await Promise.all([fetchData(), loadSettings()]);
+        await Promise.all([
+          fetchData({ signal: controller.signal }),
+          loadSettings({ signal: controller.signal }),
+        ]);
       } finally {
-        if (active) setLoading(false);
+        if (!controller.signal.aborted) setLoading(false);
       }
     };
     init();
-    return () => { active = false; };
+    return () => { controller.abort(); };
   }, [fetchData, loadSettings]);
 
   // Status poll: only while degraded (not yet reachable). Stop once healthy to avoid spam.
@@ -290,8 +320,10 @@ export default function APIPageClient({ machineId }) {
     try {
       const updated = await useSettingsStore.getState().patchSettings({ tunnelDashboardAccess: value });
       if (updated) setTunnelDashboardAccess(value);
+      else notify.error("Failed to update tunnel access setting");
     } catch (error) {
       console.log("Error updating tunnelDashboardAccess:", error);
+      notify.error("Failed to update tunnel access setting");
     }
   };
 
@@ -299,8 +331,10 @@ export default function APIPageClient({ machineId }) {
     try {
       const updated = await useSettingsStore.getState().patchSettings({ requireApiKey: value });
       if (updated) setRequireApiKey(value);
+      else notify.error("Failed to update API key requirement");
     } catch (error) {
       console.log("Error updating requireApiKey:", error);
+      notify.error("Failed to update API key requirement");
     }
   };
 
@@ -329,7 +363,7 @@ export default function APIPageClient({ machineId }) {
         try {
           const statusRes = await fetch("/api/tunnel/status");
           if (statusRes.ok) {
-            const status = await statusRes.json();
+            const status = await statusRes.json().catch(() => ({}));
             if (!status.tunnel?.enabled) {
               setTunnelStatus({ type: "error", message: "Tunnel process stopped unexpectedly." });
               setTunnelLoading(false);
@@ -359,7 +393,7 @@ export default function APIPageClient({ machineId }) {
         try {
           const r = await fetch("/api/tunnel/status");
           if (r.ok) {
-            const s = await r.json();
+            const s = await r.json().catch(() => ({}));
             if (s.download?.downloading) {
               setTunnelProgress(`Downloading cloudflared... ${s.download.progress}%`);
             } else if (polling) {
@@ -375,7 +409,7 @@ export default function APIPageClient({ machineId }) {
     try {
       const res = await fetch("/api/tunnel/enable", { method: "POST" });
       polling = false;
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         setTunnelStatus({ type: "error", message: data.error || "Failed to enable tunnel" });
         return;
@@ -404,7 +438,7 @@ export default function APIPageClient({ machineId }) {
     setTunnelStatus(null);
     try {
       const res = await fetch("/api/tunnel/disable", { method: "POST" });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (res.ok) {
         setTunnelEnabled(false);
         setTunnelUrl("");
@@ -426,7 +460,7 @@ export default function APIPageClient({ machineId }) {
     try {
       const res = await fetch("/api/tunnel/tailscale-check");
       if (res.ok) {
-        const data = await res.json();
+        const data = await res.json().catch(() => ({}));
         setTsInstalled(data.installed);
         return data;
       }
@@ -524,7 +558,7 @@ export default function APIPageClient({ machineId }) {
     clearUserAuth();
     try {
       const res = await fetch("/api/tunnel/tailscale-enable", { method: "POST" });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
 
       if (res.ok && data.success) {
         setTsUrl(data.tunnelUrl || "");
@@ -542,12 +576,12 @@ export default function APIPageClient({ machineId }) {
           try {
             const r2 = await fetch("/api/tunnel/tailscale-check");
             if (r2.ok) {
-              const check = await r2.json();
+              const check = await r2.json().catch(() => ({}));
               if (check.loggedIn) {
                 clearUserAuth();
                 setTsProgress("Starting funnel...");
                 const res2 = await fetch("/api/tunnel/tailscale-enable", { method: "POST" });
-                const data2 = await res2.json();
+                const data2 = await res2.json().catch(() => ({}));
                 if (res2.ok && data2.success) {
                   setTsUrl(data2.tunnelUrl || "");
                   const ok2 = await pingTsHealth(data2.tunnelUrl);
@@ -591,7 +625,7 @@ export default function APIPageClient({ machineId }) {
       await new Promise((r) => setTimeout(r, 3000));
       try {
         const res = await fetch("/api/tunnel/tailscale-enable", { method: "POST" });
-        const data = await res.json();
+        const data = await res.json().catch(() => ({}));
         if (res.ok && data.success) {
           clearUserAuth();
           setTsUrl(data.tunnelUrl || "");
@@ -617,7 +651,7 @@ export default function APIPageClient({ machineId }) {
     setTsStatus(null);
     try {
       const res = await fetch("/api/tunnel/tailscale-disable", { method: "POST" });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (res.ok) {
         setTsEnabled(false);
         setTsUrl("");
@@ -662,15 +696,16 @@ export default function APIPageClient({ machineId }) {
   };
 
   const handleCreateKey = async () => {
-    if (!newKeyName.trim()) return;
+    if (!newKeyName.trim() || creatingKey) return;
 
+    setCreatingKey(true);
     try {
       const res = await fetch("/api/keys", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ name: newKeyName.trim() }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
 
       if (res.ok) {
         setCreatedKey(data.key);
@@ -684,6 +719,8 @@ export default function APIPageClient({ machineId }) {
     } catch (error) {
       console.log("Error creating key:", error);
       notify.error("Failed to create API key");
+    } finally {
+      setCreatingKey(false);
     }
   };
 
@@ -717,7 +754,11 @@ export default function APIPageClient({ machineId }) {
       });
       const data = await res.json().catch(() => ({}));
       if (res.ok && data.key) {
-        setKeys((prev) => prev.map((k) => (k.id === id ? { ...k, name: data.key.name } : k)));
+        setKeys((prev) => {
+          const next = prev.map((k) => (k.id === id ? { ...k, name: data.key.name } : k));
+          syncEndpointKeysCache(next);
+          return next;
+        });
         cancelRenameKey();
         notify.success("API key renamed");
       } else {
@@ -740,7 +781,11 @@ export default function APIPageClient({ machineId }) {
         try {
           const res = await fetch(`/api/keys/${id}`, { method: "DELETE" });
           if (res.ok) {
-            setKeys((prev) => prev.filter((k) => k.id !== id));
+            setKeys((prev) => {
+              const next = prev.filter((k) => k.id !== id);
+              syncEndpointKeysCache(next);
+              return next;
+            });
             setVisibleKeys(prev => {
               const next = new Set(prev);
               next.delete(id);
@@ -748,7 +793,8 @@ export default function APIPageClient({ machineId }) {
             });
             notify.success("API key deleted");
           } else {
-            notify.error("Failed to delete API key");
+            const data = await res.json().catch(() => ({}));
+            notify.error(data.error || "Failed to delete API key");
           }
         } catch (error) {
           console.log("Error deleting key:", error);
@@ -766,10 +812,15 @@ export default function APIPageClient({ machineId }) {
         body: JSON.stringify({ isActive }),
       });
       if (res.ok) {
-        setKeys(prev => prev.map(k => k.id === id ? { ...k, isActive } : k));
+        setKeys(prev => {
+          const next = prev.map(k => k.id === id ? { ...k, isActive } : k);
+          syncEndpointKeysCache(next);
+          return next;
+        });
         notify.success(isActive ? "API key resumed" : "API key paused");
       } else {
-        notify.error("Failed to update API key");
+        const data = await res.json().catch(() => ({}));
+        notify.error(data.error || "Failed to update API key");
       }
     } catch (error) {
       console.log("Error toggling key:", error);
@@ -787,7 +838,11 @@ export default function APIPageClient({ machineId }) {
       });
       const data = await res.json().catch(() => ({}));
       if (res.ok && data.key) {
-        setKeys(prev => prev.map(k => k.id === id ? { ...k, access: data.key.access } : k));
+        setKeys(prev => {
+          const next = prev.map(k => k.id === id ? { ...k, access: data.key.access } : k);
+          syncEndpointKeysCache(next);
+          return next;
+        });
       } else {
         notify.error(data.error || "Failed to update key access");
       }
@@ -836,6 +891,17 @@ export default function APIPageClient({ machineId }) {
 
   return (
     <div className="flex flex-col gap-5 min-w-0">
+      {loadError && (
+        <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-[12px] border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-600 dark:text-red-400">
+          <div className="flex items-center gap-2 min-w-0">
+            <span aria-hidden="true" className="material-symbols-outlined text-[18px] shrink-0">error</span>
+            <span>{loadError}</span>
+          </div>
+          <Button size="xs" variant="secondary" icon="refresh" onClick={handleRetryLoad}>
+            Retry
+          </Button>
+        </div>
+      )}
       {/* Compact Workspace Summary Strip — 2-second scannable overview */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3">
         <div className="rounded-[12px] border border-border-subtle bg-surface px-3.5 py-2.5 shadow-[var(--shadow-soft)] flex items-center justify-between gap-2 min-w-0">
@@ -957,14 +1023,19 @@ export default function APIPageClient({ machineId }) {
               <>
                 <Input value={`${tunnelPublicUrl || tunnelUrl}/v1`} readOnly className="flex-1 font-mono text-sm" />
                 <button
+                  type="button"
                   onClick={() => copy(`${tunnelPublicUrl || tunnelUrl}/v1`, "tunnel_url")}
-                  className="p-2 hover:bg-black/5 dark:hover:bg-white/5 rounded text-text-muted hover:text-primary transition-colors shrink-0"
+                  aria-label="Copy Cloudflare Tunnel URL"
+                  title="Copy Cloudflare Tunnel URL"
+                  className="flex items-center justify-center min-h-[44px] min-w-[44px] sm:min-h-0 sm:min-w-0 p-2 hover:bg-black/5 dark:hover:bg-white/5 rounded text-text-muted hover:text-primary transition-colors shrink-0"
                 >
                   <span className="material-symbols-outlined text-[18px]">{copied === "tunnel_url" ? "check" : "content_copy"}</span>
                 </button>
                 <button
+                  type="button"
                   onClick={() => setShowDisableTunnelModal(true)}
-                  className="p-2 hover:bg-red-500/10 rounded text-red-500 transition-colors shrink-0"
+                  aria-label="Disable Tunnel"
+                  className="flex items-center justify-center min-h-[44px] min-w-[44px] sm:min-h-0 sm:min-w-0 p-2 hover:bg-red-500/10 rounded text-red-500 transition-colors shrink-0"
                   title="Disable Tunnel"
                 >
                   <span className="material-symbols-outlined text-[18px]">power_settings_new</span>
@@ -977,8 +1048,10 @@ export default function APIPageClient({ machineId }) {
                   {tunnelEverReachable ? "Tunnel reconnecting..." : "Tunnel checking..."}
                 </div>
                 <button
+                  type="button"
                   onClick={() => setShowDisableTunnelModal(true)}
-                  className="p-2 hover:bg-red-500/10 rounded text-red-500 transition-colors shrink-0"
+                  aria-label="Disable Tunnel"
+                  className="flex items-center justify-center min-h-[44px] min-w-[44px] sm:min-h-0 sm:min-w-0 p-2 hover:bg-red-500/10 rounded text-red-500 transition-colors shrink-0"
                   title="Disable Tunnel"
                 >
                   <span className="material-symbols-outlined text-[18px]">power_settings_new</span>
@@ -991,8 +1064,10 @@ export default function APIPageClient({ machineId }) {
                   {tunnelProgress || "Creating tunnel..."}
                 </div>
                 <button
+                  type="button"
                   onClick={() => { setTunnelLoading(false); setTunnelProgress(""); }}
-                  className="p-2 hover:bg-red-500/10 rounded text-red-500 transition-colors shrink-0"
+                  aria-label="Stop tunnel setup"
+                  className="flex items-center justify-center min-h-[44px] min-w-[44px] sm:min-h-0 sm:min-w-0 p-2 hover:bg-red-500/10 rounded text-red-500 transition-colors shrink-0"
                   title="Stop"
                 >
                   <span className="material-symbols-outlined text-[18px]">power_settings_new</span>
@@ -1013,8 +1088,10 @@ export default function APIPageClient({ machineId }) {
                   Checking...
                 </div>
                 <button
+                  type="button"
                   onClick={() => setTunnelChecking(false)}
-                  className="p-2 hover:bg-red-500/10 rounded text-red-500 transition-colors shrink-0"
+                  aria-label="Stop tunnel check"
+                  className="flex items-center justify-center min-h-[44px] min-w-[44px] sm:min-h-0 sm:min-w-0 p-2 hover:bg-red-500/10 rounded text-red-500 transition-colors shrink-0"
                   title="Stop"
                 >
                   <span className="material-symbols-outlined text-[18px]">power_settings_new</span>
@@ -1049,14 +1126,19 @@ export default function APIPageClient({ machineId }) {
               <>
                 <Input value={`${tsUrl}/v1`} readOnly className="flex-1 font-mono text-sm" />
                 <button
+                  type="button"
                   onClick={() => copy(`${tsUrl}/v1`, "ts_url")}
-                  className="p-2 hover:bg-black/5 dark:hover:bg-white/5 rounded text-text-muted hover:text-primary transition-colors shrink-0"
+                  aria-label="Copy Tailscale URL"
+                  title="Copy Tailscale URL"
+                  className="flex items-center justify-center min-h-[44px] min-w-[44px] sm:min-h-0 sm:min-w-0 p-2 hover:bg-black/5 dark:hover:bg-white/5 rounded text-text-muted hover:text-primary transition-colors shrink-0"
                 >
                   <span className="material-symbols-outlined text-[18px]">{copied === "ts_url" ? "check" : "content_copy"}</span>
                 </button>
                 <button
+                  type="button"
                   onClick={() => setShowDisableTsModal(true)}
-                  className="p-2 hover:bg-red-500/10 rounded text-red-500 transition-colors shrink-0"
+                  aria-label="Disable Tailscale"
+                  className="flex items-center justify-center min-h-[44px] min-w-[44px] sm:min-h-0 sm:min-w-0 p-2 hover:bg-red-500/10 rounded text-red-500 transition-colors shrink-0"
                   title="Disable Tailscale"
                 >
                   <span className="material-symbols-outlined text-[18px]">power_settings_new</span>
@@ -1069,8 +1151,10 @@ export default function APIPageClient({ machineId }) {
                   {tsEverReachable ? "Tailscale reconnecting..." : "Tailscale checking..."}
                 </div>
                 <button
+                  type="button"
                   onClick={() => setShowDisableTsModal(true)}
-                  className="p-2 hover:bg-red-500/10 rounded text-red-500 transition-colors shrink-0"
+                  aria-label="Disable Tailscale"
+                  className="flex items-center justify-center min-h-[44px] min-w-[44px] sm:min-h-0 sm:min-w-0 p-2 hover:bg-red-500/10 rounded text-red-500 transition-colors shrink-0"
                   title="Disable Tailscale"
                 >
                   <span className="material-symbols-outlined text-[18px]">power_settings_new</span>
@@ -1092,8 +1176,10 @@ export default function APIPageClient({ machineId }) {
                   </Button>
                 )}
                 <button
+                  type="button"
                   onClick={() => { setTsLoading(false); setTsConnecting(false); setTsProgress(""); clearUserAuth(); }}
-                  className="p-2 hover:bg-red-500/10 rounded text-red-500 transition-colors shrink-0"
+                  aria-label="Stop Tailscale connection"
+                  className="flex items-center justify-center min-h-[44px] min-w-[44px] sm:min-h-0 sm:min-w-0 p-2 hover:bg-red-500/10 rounded text-red-500 transition-colors shrink-0"
                   title="Stop"
                 >
                   <span className="material-symbols-outlined text-[18px]">power_settings_new</span>
@@ -1207,7 +1293,18 @@ export default function APIPageClient({ machineId }) {
           </div>
         )}
 
-        {keys.length === 0 ? (
+        {loadError && keys.length === 0 ? (
+          <div className="text-center py-10">
+            <div className="inline-flex items-center justify-center w-14 h-14 rounded-full bg-red-500/10 text-red-500 mb-3">
+              <span className="material-symbols-outlined text-[28px]">error</span>
+            </div>
+            <p className="text-text-main font-medium mb-1">Unable to load API keys</p>
+            <p className="text-sm text-text-muted mb-4">{loadError}</p>
+            <Button icon="refresh" onClick={handleRetryLoad}>
+              Retry
+            </Button>
+          </div>
+        ) : keys.length === 0 ? (
           <div className="text-center py-12">
             <div className="inline-flex items-center justify-center w-16 h-16 rounded-full bg-primary/10 text-primary mb-4">
               <span className="material-symbols-outlined text-[32px]">vpn_key</span>
@@ -1250,7 +1347,7 @@ export default function APIPageClient({ machineId }) {
                       <button
                         type="submit"
                         disabled={renamingKey || !editingKeyName.trim()}
-                        className="rounded p-1 text-emerald-600 hover:bg-emerald-500/10 disabled:opacity-40"
+                        className="flex size-11 sm:size-7 items-center justify-center rounded text-emerald-600 hover:bg-emerald-500/10 disabled:opacity-40"
                         title="Save name"
                         aria-label="Save key name"
                       >
@@ -1260,7 +1357,7 @@ export default function APIPageClient({ machineId }) {
                         type="button"
                         onClick={cancelRenameKey}
                         disabled={renamingKey}
-                        className="rounded p-1 text-text-muted hover:bg-surface-2 hover:text-text-main"
+                        className="flex size-11 sm:size-7 items-center justify-center rounded text-text-muted hover:bg-surface-2 hover:text-text-main"
                         title="Cancel"
                         aria-label="Cancel rename"
                       >
@@ -1396,8 +1493,8 @@ export default function APIPageClient({ machineId }) {
             autoFocus
           />
           <div className="flex gap-2">
-            <Button type="submit" fullWidth disabled={!newKeyName.trim()}>
-              Create
+            <Button type="submit" fullWidth loading={creatingKey} disabled={!newKeyName.trim() || creatingKey}>
+              {creatingKey ? "Creating..." : "Create"}
             </Button>
             <Button
               type="button"
@@ -1407,6 +1504,7 @@ export default function APIPageClient({ machineId }) {
               }}
               variant="ghost"
               fullWidth
+              disabled={creatingKey}
             >
               Cancel
             </Button>

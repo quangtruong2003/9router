@@ -116,23 +116,10 @@ export default function ModelSelectModal({
 }) {
   // Live-fetched connections on modal open, fallback to activeProviders prop
   const [fetchedConnections, setFetchedConnections] = useState(null);
-
-  useEffect(() => {
-    if (!isOpen) return;
-    let cancelled = false;
-    (async () => {
-      try {
-        const res = await fetch("/api/providers");
-        if (!res.ok) throw new Error(`Failed to fetch providers: ${res.status}`);
-        const data = await res.json();
-        if (!cancelled) setFetchedConnections(data.connections || []);
-      } catch (error) {
-        console.error("Error fetching providers in ModelSelectModal:", error);
-        if (!cancelled) setFetchedConnections([]);
-      }
-    })();
-    return () => { cancelled = true; };
-  }, [isOpen]);
+  const [reloadToken, setReloadToken] = useState(0);
+  const [catalogState, setCatalogState] = useState({ runId: -1, error: null });
+  const catalogLoading = isOpen && catalogState.runId !== reloadToken;
+  const catalogError = isOpen && catalogState.runId === reloadToken ? catalogState.error : null;
 
   const effectiveConnections = useMemo(() => {
     return fetchedConnections !== null ? fetchedConnections : (activeProviders || []);
@@ -202,54 +189,76 @@ export default function ModelSelectModal({
 
 
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) return undefined;
     let cancelled = false;
-    fetch("/api/combos")
-      .then((res) => {
-        if (!res.ok) throw new Error(`Failed to fetch combos: ${res.status}`);
-        return res.json();
-      })
-      .then((data) => { if (!cancelled) setCombos(data.combos || []); })
-      .catch((error) => {
-        console.error("Error fetching combos:", error);
-        if (!cancelled) setCombos([]);
-      });
 
-    fetch("/api/provider-nodes")
-      .then((res) => {
-        if (!res.ok) throw new Error(`Failed to fetch provider nodes: ${res.status}`);
-        return res.json();
-      })
-      .then((data) => { if (!cancelled) setProviderNodes(data.nodes || []); })
-      .catch((error) => {
-        console.error("Error fetching provider nodes:", error);
-        if (!cancelled) setProviderNodes([]);
-      });
+    const fetchJson = async (url, label) => {
+      const res = await fetch(url);
+      if (!res.ok) throw new Error(`Failed to fetch ${label}: ${res.status}`);
+      return res.json().catch(() => ({}));
+    };
 
-    fetch("/api/models/custom")
-      .then((res) => {
-        if (!res.ok) throw new Error(`Failed to fetch custom models: ${res.status}`);
-        return res.json();
-      })
-      .then((data) => { if (!cancelled) setCustomModels(data.models || []); })
-      .catch((error) => {
-        console.error("Error fetching custom models:", error);
-        if (!cancelled) setCustomModels([]);
-      });
+    Promise.allSettled([
+      fetch("/api/providers").then(async (res) => {
+        if (!res.ok) throw new Error(`Failed to fetch providers: ${res.status}`);
+        return res.json().catch(() => ({}));
+      }),
+      fetchJson("/api/combos", "combos"),
+      fetchJson("/api/provider-nodes", "provider nodes"),
+      fetchJson("/api/models/custom", "custom models"),
+      fetchJson("/api/models/disabled", "disabled models"),
+    ]).then(([providersRes, combosRes, nodesRes, customRes, disabledRes]) => {
+      if (cancelled) return;
+      let failedCount = 0;
 
-    fetch("/api/models/disabled")
-      .then((res) => {
-        if (!res.ok) throw new Error(`Failed to fetch disabled models: ${res.status}`);
-        return res.json();
-      })
-      .then((data) => { if (!cancelled) setDisabledModels(data.disabled || {}); })
-      .catch((error) => {
-        console.error("Error fetching disabled models:", error);
-        if (!cancelled) setDisabledModels({});
+      if (providersRes.status === "fulfilled") {
+        setFetchedConnections(providersRes.value.connections || []);
+      } else {
+        failedCount++;
+        console.error("Error fetching providers in ModelSelectModal:", providersRes.reason);
+        setFetchedConnections([]);
+      }
+
+      if (combosRes.status === "fulfilled") {
+        setCombos(combosRes.value.combos || []);
+      } else {
+        failedCount++;
+        console.error("Error fetching combos:", combosRes.reason);
+        setCombos([]);
+      }
+
+      if (nodesRes.status === "fulfilled") {
+        setProviderNodes(nodesRes.value.nodes || []);
+      } else {
+        failedCount++;
+        console.error("Error fetching provider nodes:", nodesRes.reason);
+        setProviderNodes([]);
+      }
+
+      if (customRes.status === "fulfilled") {
+        setCustomModels(customRes.value.models || []);
+      } else {
+        failedCount++;
+        console.error("Error fetching custom models:", customRes.reason);
+        setCustomModels([]);
+      }
+
+      if (disabledRes.status === "fulfilled") {
+        setDisabledModels(disabledRes.value.disabled || {});
+      } else {
+        failedCount++;
+        console.error("Error fetching disabled models:", disabledRes.reason);
+        setDisabledModels({});
+      }
+
+      setCatalogState({
+        runId: reloadToken,
+        error: failedCount > 0 ? "Some model catalog data failed to load. Showing available models." : null,
       });
+    });
 
     return () => { cancelled = true; };
-  }, [isOpen]);
+  }, [isOpen, reloadToken]);
 
   const allProviders = useMemo(() => ({ ...OAUTH_PROVIDERS, ...FREE_PROVIDERS, ...FREE_TIER_PROVIDERS, ...APIKEY_PROVIDERS }), []);
 
@@ -680,6 +689,7 @@ export default function ModelSelectModal({
           </span>
           <input
             type="text"
+            aria-label="Search models"
             placeholder={
               allowProviderWildcard
                 ? "Search models (e.g. claude -haiku, oc/*, /regex/)..."
@@ -688,7 +698,7 @@ export default function ModelSelectModal({
             value={searchQuery}
             onChange={(e) => handleSearchChange(e.target.value)}
             onKeyDown={(e) => { if (e.key === "Escape") clearSearchQuery(); }}
-            className="w-full min-h-[44px] sm:min-h-0 pl-8 pr-20 py-2 sm:py-1.5 bg-surface border border-border rounded text-xs focus:outline-none focus:ring-1 focus:ring-primary/50"
+            className="w-full min-h-[44px] sm:min-h-0 pl-8 pr-20 py-2 sm:py-1.5 bg-surface border border-border rounded text-base sm:text-xs focus:outline-none focus:ring-1 focus:ring-primary/50"
           />
           <div className="absolute right-1 sm:right-2 top-1/2 -translate-y-1/2 flex items-center gap-1">
             {parsedQuery.isRegex && (
@@ -728,7 +738,7 @@ export default function ModelSelectModal({
                 <button
                   type="button"
                   onClick={handleSelectAllVisible}
-                  className="px-2 py-0.5 rounded text-[11px] font-medium bg-primary/10 text-primary hover:bg-primary/20 transition-colors cursor-pointer"
+                  className="min-h-[44px] sm:min-h-0 px-2.5 sm:px-2 py-1 sm:py-0.5 rounded text-[11px] font-medium bg-primary/10 text-primary hover:bg-primary/20 transition-colors cursor-pointer"
                   title="Select all filtered models"
                 >
                   Select All ({visibleUnadded.length})
@@ -738,7 +748,7 @@ export default function ModelSelectModal({
                 <button
                   type="button"
                   onClick={handleDeselectAllVisible}
-                  className="px-2 py-0.5 rounded text-[11px] font-medium bg-border/40 text-text-muted hover:text-text-main hover:bg-border/60 transition-colors cursor-pointer"
+                  className="min-h-[44px] sm:min-h-0 px-2.5 sm:px-2 py-1 sm:py-0.5 rounded text-[11px] font-medium bg-border/40 text-text-muted hover:text-text-main hover:bg-border/60 transition-colors cursor-pointer"
                   title="Deselect all filtered models"
                 >
                   Deselect All ({visibleAdded.length})
@@ -749,8 +759,27 @@ export default function ModelSelectModal({
         )}
       </div>
 
+      {catalogError && (
+        <div role="alert" className="mb-3 flex items-center justify-between gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-300">
+          <span>{catalogError}</span>
+          <button
+            type="button"
+            onClick={() => setReloadToken((t) => t + 1)}
+            className="min-h-[44px] sm:min-h-0 shrink-0 rounded-md border border-amber-500/40 bg-surface px-2.5 py-1 text-xs font-medium text-text-main hover:bg-surface-2 cursor-pointer"
+          >
+            Retry
+          </button>
+        </div>
+      )}
+
       {/* Models grouped by provider - compact */}
       <div className="max-h-[400px] overflow-y-auto space-y-3">
+        {catalogLoading && (
+          <div role="status" className="flex items-center gap-2 px-2 py-1.5 text-xs text-text-muted">
+            <span aria-hidden="true" className="material-symbols-outlined animate-spin text-[15px]">progress_activity</span>
+            <span>Loading model catalog…</span>
+          </div>
+        )}
         {/* Combos section - always first */}
         {filteredCombos.length > 0 && (
           <div>
@@ -764,10 +793,11 @@ export default function ModelSelectModal({
                 const isSelected = selectedModel === combo.name;
                 return (
                   <button
+                    type="button"
                     key={combo.id}
                     onClick={() => handleSelect({ id: combo.name, name: combo.name, value: combo.name })}
                     className={`
-                      px-2 py-1 rounded-xl text-xs font-medium transition-colors duration-[140ms] border hover:cursor-pointer flex items-center gap-1
+                      min-h-[44px] sm:min-h-0 px-3 sm:px-2 py-1 rounded-xl text-xs font-medium transition-colors duration-[140ms] border hover:cursor-pointer flex items-center gap-1
                       ${isSelected
                         ? "bg-primary text-white border-primary"
                         : addedModelValues.includes(combo.name)
@@ -802,7 +832,7 @@ export default function ModelSelectModal({
                 onClick={() => toggleProviderGroup(providerId)}
                 aria-expanded={expanded}
                 title={expanded ? "Collapse" : "Expand"}
-                className="text-primary cursor-pointer p-0.5 rounded leading-none"
+                className="text-primary cursor-pointer min-h-[44px] min-w-[44px] sm:min-h-0 sm:min-w-0 flex items-center justify-center p-0.5 rounded leading-none"
               >
                 <span className="material-symbols-outlined text-[14px] leading-none">
                   {expanded ? "expand_less" : "expand_more"}
@@ -820,7 +850,7 @@ export default function ModelSelectModal({
                   type="button"
                   onClick={() => handleSelect({ value: wildcardValue, name: wildcardValue })}
                   title={isWildcardAdded ? `Click to remove wildcard ${wildcardValue}` : `Click to allow all models from ${group.name} (${wildcardValue})`}
-                  className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-xs font-medium transition-colors duration-[140ms] cursor-pointer border ${
+                  className={`min-h-[44px] sm:min-h-0 inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-xs font-medium transition-colors duration-[140ms] cursor-pointer border ${
                     isWildcardAdded
                       ? "bg-primary text-white border-primary shadow-2xs hover:bg-primary-hover"
                       : "text-primary border-transparent hover:bg-primary/10 hover:border-primary/20"
@@ -851,11 +881,12 @@ export default function ModelSelectModal({
                 const isPlaceholder = model.isPlaceholder;
                 return (
                   <button
+                    type="button"
                     key={model.value}
                     onClick={() => handleSelect(model)}
                     title={isPlaceholder ? "Select to pre-fill, then edit model ID in the input" : undefined}
                     className={`
-                      px-2 py-1 rounded-xl text-xs font-medium transition-colors duration-[140ms] border hover:cursor-pointer
+                      min-h-[44px] sm:min-h-0 px-3 sm:px-2 py-1 rounded-xl text-xs font-medium transition-colors duration-[140ms] border hover:cursor-pointer
                       ${isPlaceholder
                         ? "border-dashed border-border text-text-muted hover:border-primary/50 hover:text-primary bg-surface italic"
                         : isSelected
@@ -897,7 +928,7 @@ export default function ModelSelectModal({
           );
         })}
 
-      {Object.keys(filteredGroups).length === 0 && filteredCombos.length === 0 && (
+      {!catalogLoading && Object.keys(filteredGroups).length === 0 && filteredCombos.length === 0 && (
         <div className="text-center py-4 text-text-muted">
           <span className="material-symbols-outlined text-2xl mb-1 block">
             search_off

@@ -310,7 +310,7 @@ export default function RequestDetailsTab() {
                   onChange={(e) => setModelInput(e.target.value)}
                   placeholder="Search model name..."
                   className={cn(
-                    "h-10 sm:h-9 w-full min-w-0 rounded-lg border border-border bg-surface pl-8 pr-8",
+                    "h-10 sm:h-9 w-full min-w-0 rounded-lg border border-border bg-surface pl-8 pr-11 sm:pr-8",
                     "text-base sm:text-sm text-text-main placeholder:text-text-muted/70 focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20",
                   )}
                 />
@@ -322,7 +322,7 @@ export default function RequestDetailsTab() {
                       updateFilter({ modelQuery: "" });
                     }}
                     aria-label="Clear model filter"
-                    className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded p-1 text-text-muted hover:text-text-main"
+                    className="absolute right-0 sm:right-1.5 top-1/2 -translate-y-1/2 flex size-11 sm:size-6 items-center justify-center rounded text-text-muted hover:text-text-main"
                   >
                     <span aria-hidden="true" className="material-symbols-outlined text-[15px]">close</span>
                   </button>
@@ -478,6 +478,11 @@ export default function RequestDetailsTab() {
                     <p className="mt-1 text-xs text-text-muted">
                       {hasAnyFilter ? "Try relaxing your filters or date range." : "Captured requests will appear here."}
                     </p>
+                    {hasAnyFilter && (
+                      <Button size="xs" variant="secondary" icon="filter_alt_off" className="mt-3" onClick={handleClearFilters}>
+                        Clear Filters
+                      </Button>
+                    )}
                   </td>
                 </tr>
               ) : (
@@ -559,7 +564,15 @@ export default function RequestDetailsTab() {
             </div>
           ) : details.length === 0 ? (
             <div className="p-8 text-center text-text-muted text-sm">
-              No request details found
+              <p className="font-medium text-text-main">No request details found</p>
+              <p className="mt-1 text-xs text-text-muted">
+                {hasAnyFilter ? "Try relaxing your filters or date range." : "Captured requests will appear here."}
+              </p>
+              {hasAnyFilter && (
+                <Button size="sm" variant="secondary" icon="filter_alt_off" className="mt-3" onClick={handleClearFilters}>
+                  Clear Filters
+                </Button>
+              )}
             </div>
           ) : (
             details.map((detail, index) => {

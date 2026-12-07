@@ -3,9 +3,10 @@
 import { useParams, notFound, useRouter } from "next/navigation";
 import Link from "next/link";
 import { useState, useEffect } from "react";
-import { Card, Badge, Button, AddCustomEmbeddingModal, NoAuthProxyCard, ProviderInfoCard } from "@/shared/components";
+import { Card, Badge, Button, AddCustomEmbeddingModal, NoAuthProxyCard, ProviderInfoCard, ConfirmModal, CardSkeleton } from "@/shared/components";
 import ProviderIcon from "@/shared/components/ProviderIcon";
 import { MEDIA_PROVIDER_KINDS, AI_PROVIDERS, OAUTH_PROVIDERS, isCustomEmbeddingProvider } from "@/shared/constants/providers";
+import { notify } from "@/store/notificationStore";
 import ConnectionsCard from "@/app/(dashboard)/dashboard/providers/components/ConnectionsCard";
 import { WEB_LOGIN_PROVIDERS } from "@/app/(dashboard)/dashboard/providers/components/WebLoginButton";
 import ModelsCard from "@/app/(dashboard)/dashboard/providers/components/ModelsCard";
@@ -22,34 +23,58 @@ export default function MediaProviderDetailPage() {
   const kindConfig = MEDIA_PROVIDER_KINDS.find((k) => k.id === kind);
   const isCustom = isCustomEmbeddingProvider(id) && kind === "embedding";
 
-  const handleDeleteCustom = async () => {
-    if (!confirm("Delete this Custom Embedding node?")) return;
-    try {
-      const res = await fetch(`/api/provider-nodes/${id}`, { method: "DELETE" });
-      if (res.ok) router.push(`/dashboard/media-providers/${kind}`);
-    } catch (error) {
-      console.log("Error deleting custom embedding node:", error);
-    }
-  };
-
   const [customNode, setCustomNode] = useState(null);
   const [customLoading, setCustomLoading] = useState(isCustom);
+  const [customError, setCustomError] = useState("");
+  const [reloadNonce, setReloadNonce] = useState(0);
   const [showEditModal, setShowEditModal] = useState(false);
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
+  const [deletingCustom, setDeletingCustom] = useState(false);
+
+  const handleDeleteCustom = async () => {
+    setDeletingCustom(true);
+    try {
+      const res = await fetch(`/api/provider-nodes/${id}`, { method: "DELETE" });
+      if (res.ok) {
+        setConfirmDeleteOpen(false);
+        notify.success("Custom embedding node deleted");
+        router.push(`/dashboard/media-providers/${kind}`);
+      } else {
+        const data = await res.json().catch(() => ({}));
+        notify.error(data.error || "Failed to delete custom embedding node");
+      }
+    } catch (error) {
+      console.log("Error deleting custom embedding node:", error);
+      notify.error("Failed to delete custom embedding node");
+    } finally {
+      setDeletingCustom(false);
+    }
+  };
 
   // Fetch custom node info from API for custom embedding nodes
   useEffect(() => {
     if (!isCustom) return;
-    let cancelled = false;
-    fetch("/api/provider-nodes", { cache: "no-store" })
-      .then((r) => r.json())
-      .then((d) => {
-        if (cancelled) return;
-        setCustomNode((d.nodes || []).find((n) => n.id === id) || null);
-        setCustomLoading(false);
+    const controller = new AbortController();
+    fetch("/api/provider-nodes", { cache: "no-store", signal: controller.signal })
+      .then(async (r) => {
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(d?.error || `Failed to load custom node (HTTP ${r.status})`);
+        return d;
       })
-      .catch(() => { if (!cancelled) setCustomLoading(false); });
-    return () => { cancelled = true; };
-  }, [id, isCustom]);
+      .then((d) => {
+        if (controller.signal.aborted) return;
+        setCustomError("");
+        setCustomNode((d.nodes || []).find((n) => n.id === id) || null);
+      })
+      .catch((err) => {
+        if (err?.name === "AbortError" || controller.signal.aborted) return;
+        setCustomError(err?.message || "Failed to load custom embedding node");
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setCustomLoading(false);
+      });
+    return () => controller.abort();
+  }, [id, isCustom, reloadNonce]);
 
   if (!kindConfig) return notFound();
 
@@ -61,10 +86,30 @@ export default function MediaProviderDetailPage() {
     : builtInProvider;
 
   if (!isCustom && !builtInProvider) return notFound();
-  if (isCustom && !customLoading && !customNode) return notFound();
   if (isCustom && customLoading) {
-    return <div className="text-text-muted text-sm py-12 text-center">Loading...</div>;
+    return <CardSkeleton />;
   }
+  if (isCustom && customError) {
+    return (
+      <Card padding="lg" className="text-center py-10">
+        <p className="text-sm font-medium text-red-500">{customError}</p>
+        <Button
+          size="sm"
+          variant="secondary"
+          icon="refresh"
+          className="mt-3"
+          onClick={() => {
+            setCustomLoading(true);
+            setCustomError("");
+            setReloadNonce((n) => n + 1);
+          }}
+        >
+          Retry
+        </Button>
+      </Card>
+    );
+  }
+  if (isCustom && !customLoading && !customNode) return notFound();
 
   const kinds = isCustom ? ["embedding"] : (provider.serviceKinds ?? ["llm"]);
   if (!isCustom && !kinds.includes(kind)) return notFound();
@@ -122,7 +167,7 @@ export default function MediaProviderDetailPage() {
               <Button size="sm" variant="secondary" icon="edit" onClick={() => setShowEditModal(true)}>
                 Edit
               </Button>
-              <Button size="sm" variant="secondary" icon="delete" onClick={handleDeleteCustom}>
+              <Button size="sm" variant="secondary" icon="delete" onClick={() => setConfirmDeleteOpen(true)}>
                 Delete
               </Button>
             </div>
@@ -206,15 +251,27 @@ export default function MediaProviderDetailPage() {
       {!isCustom && KIND_EXAMPLE_CONFIG[kind] && <GenericExampleCard providerId={id} kind={kind} />}
 
       {isCustom && (
-        <AddCustomEmbeddingModal
-          isOpen={showEditModal}
-          node={customNode}
-          onClose={() => setShowEditModal(false)}
-          onSaved={(updated) => {
-            setCustomNode(updated);
-            setShowEditModal(false);
-          }}
-        />
+        <>
+          <AddCustomEmbeddingModal
+            isOpen={showEditModal}
+            node={customNode}
+            onClose={() => setShowEditModal(false)}
+            onSaved={(updated) => {
+              setCustomNode(updated);
+              setShowEditModal(false);
+            }}
+          />
+          <ConfirmModal
+            isOpen={confirmDeleteOpen}
+            onClose={() => !deletingCustom && setConfirmDeleteOpen(false)}
+            onConfirm={handleDeleteCustom}
+            title="Delete Custom Embedding"
+            message={`Delete "${customNode?.name || "this Custom Embedding node"}"? This cannot be undone.`}
+            confirmText="Delete"
+            variant="danger"
+            loading={deletingCustom}
+          />
+        </>
       )}
     </div>
   );

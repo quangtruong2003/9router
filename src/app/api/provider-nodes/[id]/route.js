@@ -1,33 +1,35 @@
 import { NextResponse } from "next/server";
 import { deleteProviderConnectionsByProvider, deleteProviderNode, getProviderConnections, getProviderNodeById, updateProviderConnection, updateProviderNode } from "@/models";
+import { apiError, isNonEmptyString, parseJsonBody } from "@/lib/apiValidation";
 
 // PUT /api/provider-nodes/[id] - Update provider node
 export async function PUT(request, { params }) {
   try {
     const { id } = await params;
-    const body = await request.json();
-    const { name, prefix, apiType, baseUrl } = body;
+    const parsed = await parseJsonBody(request);
+    if (!parsed.ok) return parsed.response;
+    const { name, prefix, apiType, baseUrl } = parsed.data;
     const node = await getProviderNodeById(id);
 
     if (!node) {
-      return NextResponse.json({ error: "Provider node not found" }, { status: 404 });
+      return apiError("Provider node not found", 404);
     }
 
-    if (!name?.trim()) {
-      return NextResponse.json({ error: "Name is required" }, { status: 400 });
+    if (!isNonEmptyString(name)) {
+      return apiError("Name is required", 400);
     }
 
-    if (!prefix?.trim()) {
-      return NextResponse.json({ error: "Prefix is required" }, { status: 400 });
+    if (!isNonEmptyString(prefix)) {
+      return apiError("Prefix is required", 400);
     }
 
     // Only validate apiType for OpenAI Compatible nodes
     if (node.type === "openai-compatible" && (!apiType || !["chat", "responses"].includes(apiType))) {
-      return NextResponse.json({ error: "Invalid OpenAI compatible API type" }, { status: 400 });
+      return apiError("Invalid OpenAI compatible API type", 400);
     }
 
-    if (!baseUrl?.trim()) {
-      return NextResponse.json({ error: "Base URL is required" }, { status: 400 });
+    if (!isNonEmptyString(baseUrl)) {
+      return apiError("Base URL is required", 400);
     }
 
     let sanitizedBaseUrl = baseUrl.trim();
@@ -76,7 +78,7 @@ export async function PUT(request, { params }) {
     return NextResponse.json({ node: updated });
   } catch (error) {
     console.log("Error updating provider node:", error);
-    return NextResponse.json({ error: "Failed to update provider node" }, { status: 500 });
+    return apiError("Failed to update provider node", 500);
   }
 }
 

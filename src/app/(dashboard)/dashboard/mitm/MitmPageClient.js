@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useEffect } from "react";
+import { Button, CardSkeleton } from "@/shared/components";
 import { MITM_TOOLS } from "@/shared/constants/cliTools";
 import { getModelsByProviderId } from "@/shared/constants/models";
 import { isOpenAICompatibleProvider, isAnthropicCompatibleProvider } from "@/shared/constants/providers";
@@ -13,24 +14,42 @@ export default function MitmPageClient() {
   const [modelAliases, setModelAliases] = useState({});
   const [cloudEnabled, setCloudEnabled] = useState(false);
   const [expandedTool, setExpandedTool] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [reloadNonce, setReloadNonce] = useState(0);
   const [mitmStatus, setMitmStatus] = useState({ running: false, certExists: false, dnsStatus: {}, hasCachedPassword: false });
 
   useEffect(() => {
-    let cancelled = false;
+    const controller = new AbortController();
+    const fetchJson = async (url) => {
+      const r = await fetch(url, { cache: "no-store", signal: controller.signal });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(d?.error || `Failed to load ${url} (HTTP ${r.status})`);
+      return d;
+    };
     Promise.all([
-      fetch("/api/providers").then((r) => (r.ok ? r.json() : null)).catch(() => null),
-      fetch("/api/keys").then((r) => (r.ok ? r.json() : null)).catch(() => null),
-      fetch("/api/models/alias").then((r) => (r.ok ? r.json() : null)).catch(() => null),
+      fetchJson("/api/providers"),
+      fetchJson("/api/keys"),
+      fetchJson("/api/models/alias"),
       useSettingsStore.getState().fetchSettings().catch(() => null),
-    ]).then(([provData, keysData, aliasData, settingsData]) => {
-      if (cancelled) return;
-      if (provData) setConnections(provData.connections || []);
-      if (keysData) setApiKeys(keysData.keys || []);
-      if (aliasData) setModelAliases(aliasData.aliases || {});
-      if (settingsData) setCloudEnabled(settingsData.cloudEnabled || false);
-    });
-    return () => { cancelled = true; };
-  }, []);
+    ])
+      .then(([provData, keysData, aliasData, settingsData]) => {
+        if (controller.signal.aborted) return;
+        setError("");
+        if (provData) setConnections(provData.connections || []);
+        if (keysData) setApiKeys(keysData.keys || []);
+        if (aliasData) setModelAliases(aliasData.aliases || {});
+        if (settingsData) setCloudEnabled(settingsData.cloudEnabled || false);
+      })
+      .catch((err) => {
+        if (err?.name === "AbortError" || controller.signal.aborted) return;
+        setError(err?.message || "Failed to load MITM configuration");
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false);
+      });
+    return () => controller.abort();
+  }, [reloadNonce]);
 
   const getActiveProviders = () => connections.filter(c => c.isActive !== false);
 
@@ -54,35 +73,62 @@ export default function MitmPageClient() {
         </p>
       </div>
 
-      {/* MITM Server Card */}
-      <MitmServerCard
-        apiKeys={apiKeys}
-        cloudEnabled={cloudEnabled}
-        onStatusChange={setMitmStatus}
-      />
+      {error && (
+        <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-2.5 text-xs text-red-600 dark:text-red-400">
+          <span>{error}</span>
+          <Button
+            size="xs"
+            variant="secondary"
+            icon="refresh"
+            onClick={() => {
+              setLoading(true);
+              setError("");
+              setReloadNonce((n) => n + 1);
+            }}
+          >
+            Retry
+          </Button>
+        </div>
+      )}
 
-      {/* Tool Cards */}
-      <div className="grid gap-3 sm:gap-4">
-        {mitmTools.map(([toolId, tool]) => (
-          <MitmToolCard
-            key={toolId}
-            tool={tool}
-            isExpanded={expandedTool === toolId}
-            onToggle={() => setExpandedTool(expandedTool === toolId ? null : toolId)}
-            serverRunning={mitmStatus.running}
-            dnsActive={mitmStatus.dnsStatus?.[toolId] || false}
-            hasCachedPassword={mitmStatus.hasCachedPassword || false}
-            needsSudoPassword={mitmStatus.needsSudoPassword !== false}
-            isWin={mitmStatus.isWin === true}
+      {loading ? (
+        <div className="flex flex-col gap-4">
+          <CardSkeleton />
+          <CardSkeleton />
+        </div>
+      ) : (
+        <>
+          {/* MITM Server Card */}
+          <MitmServerCard
             apiKeys={apiKeys}
-            activeProviders={getActiveProviders()}
-            hasActiveProviders={hasActiveProviders()}
-            modelAliases={modelAliases}
             cloudEnabled={cloudEnabled}
-            onDnsChange={(data) => setMitmStatus(prev => ({ ...prev, dnsStatus: data.dnsStatus ?? prev.dnsStatus }))}
+            onStatusChange={setMitmStatus}
           />
-        ))}
-      </div>
+
+          {/* Tool Cards */}
+          <div className="grid gap-3 sm:gap-4">
+            {mitmTools.map(([toolId, tool]) => (
+              <MitmToolCard
+                key={toolId}
+                tool={tool}
+                isExpanded={expandedTool === toolId}
+                onToggle={() => setExpandedTool(expandedTool === toolId ? null : toolId)}
+                serverRunning={mitmStatus.running}
+                dnsActive={mitmStatus.dnsStatus?.[toolId] || false}
+                hasCachedPassword={mitmStatus.hasCachedPassword || false}
+                needsSudoPassword={mitmStatus.needsSudoPassword !== false}
+                isWin={mitmStatus.isWin === true}
+                apiKeys={apiKeys}
+                activeProviders={getActiveProviders()}
+                hasActiveProviders={hasActiveProviders()}
+                modelAliases={modelAliases}
+                cloudEnabled={cloudEnabled}
+                onDnsChange={(data) => setMitmStatus(prev => ({ ...prev, dnsStatus: data.dnsStatus ?? prev.dnsStatus }))}
+              />
+            ))}
+          </div>
+        </>
+      )}
     </div>
   );
 }

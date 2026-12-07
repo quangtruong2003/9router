@@ -5,22 +5,25 @@ import {
   getProxyPoolById,
   updateProxyPool,
 } from "@/models";
+import { parseJsonBody, apiError, isNonEmptyString, isValidProxyUrl } from "@/lib/apiValidation";
 
 function normalizeProxyPoolUpdate(body = {}) {
   const updates = {};
 
   if (Object.prototype.hasOwnProperty.call(body, "name")) {
-    const name = typeof body?.name === "string" ? body.name.trim() : "";
-    if (!name) {
+    if (!isNonEmptyString(body?.name)) {
       return { error: "Name is required" };
     }
-    updates.name = name;
+    updates.name = body.name.trim();
   }
 
   if (Object.prototype.hasOwnProperty.call(body, "proxyUrl")) {
     const proxyUrl = typeof body?.proxyUrl === "string" ? body.proxyUrl.trim() : "";
     if (!proxyUrl) {
       return { error: "Proxy URL is required" };
+    }
+    if (!isValidProxyUrl(proxyUrl)) {
+      return { error: "Invalid proxy URL" };
     }
     updates.proxyUrl = proxyUrl;
   }
@@ -76,18 +79,20 @@ export async function PUT(request, { params }) {
       return NextResponse.json({ error: "Proxy pool not found" }, { status: 404 });
     }
 
-    const body = await request.json();
-    const normalized = normalizeProxyPoolUpdate(body);
+    const parsed = await parseJsonBody(request);
+    if (!parsed.ok) return parsed.response;
+
+    const normalized = normalizeProxyPoolUpdate(parsed.data);
 
     if (normalized.error) {
-      return NextResponse.json({ error: normalized.error }, { status: 400 });
+      return apiError(normalized.error, 400);
     }
 
     const updated = await updateProxyPool(id, normalized.updates);
     return NextResponse.json({ proxyPool: updated });
   } catch (error) {
     console.log("Error updating proxy pool:", error);
-    return NextResponse.json({ error: "Failed to update proxy pool" }, { status: 500 });
+    return apiError("Failed to update proxy pool", 500);
   }
 }
 

@@ -6,6 +6,7 @@ import {
   deleteProviderConnection,
 } from "@/models";
 import { toProviderConnectionResponse, usesAwsCredentialForm } from "@/lib/providerConnectionResponse";
+import { apiError, isValidProxyUrl, parseJsonBody } from "@/lib/apiValidation";
 
 function normalizeProxyConfig(body = {}) {
   const hasAnyProxyField =
@@ -23,6 +24,12 @@ function normalizeProxyConfig(body = {}) {
     return {
       hasAnyProxyField: true,
       error: "Connection proxy URL is required when connection proxy is enabled",
+    };
+  }
+  if (enabled && !isValidProxyUrl(url)) {
+    return {
+      hasAnyProxyField: true,
+      error: "Invalid connection proxy URL",
     };
   }
 
@@ -81,7 +88,9 @@ export async function GET(request, { params }) {
 export async function PUT(request, { params }) {
   try {
     const { id } = await params;
-    const body = await request.json();
+    const parsed = await parseJsonBody(request);
+    if (!parsed.ok) return parsed.response;
+    const body = parsed.data;
     const {
       name,
       priority,
@@ -94,6 +103,22 @@ export async function PUT(request, { params }) {
       lastErrorAt,
       providerSpecificData
     } = body;
+
+    if (name !== undefined && typeof name !== "string") {
+      return apiError("Name must be a string", 400);
+    }
+    if (isActive !== undefined && typeof isActive !== "boolean") {
+      return apiError("isActive must be a boolean", 400);
+    }
+    if (priority !== undefined && priority !== null && !Number.isFinite(Number(priority))) {
+      return apiError("Invalid priority", 400);
+    }
+    if (apiKey !== undefined && apiKey !== null && typeof apiKey !== "string") {
+      return apiError("API key must be a string", 400);
+    }
+    if (providerSpecificData !== undefined && providerSpecificData !== null && (typeof providerSpecificData !== "object" || Array.isArray(providerSpecificData))) {
+      return apiError("Invalid providerSpecificData", 400);
+    }
 
     const existing = await getProviderConnectionById(id);
     if (!existing) {
@@ -164,7 +189,7 @@ export async function PUT(request, { params }) {
     return NextResponse.json({ connection: toProviderConnectionResponse(updated) });
   } catch (error) {
     console.log("Error updating connection:", error);
-    return NextResponse.json({ error: "Failed to update connection" }, { status: 500 });
+    return apiError("Failed to update connection", 500);
   }
 }
 

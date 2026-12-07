@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { exportDb, getSettings, importDb } from "@/lib/localDb";
 import { applyOutboundProxyEnv } from "@/lib/network/outboundProxy";
 import { verifyDashboardPassword } from "@/lib/auth/dashboardSession";
+import { parseJsonBody, apiError } from "@/lib/apiValidation";
 
 const CLI_TOKEN_HEADER = "x-9r-cli-token";
 const PASSWORD_HEADER = "x-9r-password";
@@ -20,17 +21,34 @@ export async function GET(request) {
     return NextResponse.json(payload);
   } catch (error) {
     console.log("Error exporting database:", error);
-    return NextResponse.json({ error: "Failed to export database" }, { status: 500 });
+    return apiError("Failed to export database", 500);
   }
+}
+
+function isKnownImportValidationError(error) {
+  const msg = typeof error?.message === "string" ? error.message : "";
+  return msg === "Invalid database payload" || /^apiKeys [^:]+: /.test(msg);
 }
 
 export async function POST(request) {
   try {
-    const { password, ...payload } = await request.json();
+    const parsed = await parseJsonBody(request);
+    if (!parsed.ok) return parsed.response;
+
+    const { password, ...payload } = parsed.data;
     if (!isCliRequest(request) && !(await verifyDashboardPassword(password))) {
-      return NextResponse.json({ error: "Invalid password" }, { status: 401 });
+      return apiError("Invalid password", 401);
     }
-    await importDb(payload);
+
+    try {
+      await importDb(payload);
+    } catch (error) {
+      console.log("Error importing database:", error);
+      if (isKnownImportValidationError(error)) {
+        return apiError(error.message, 400);
+      }
+      return apiError("Failed to import database", 500);
+    }
 
     // Ensure proxy settings take effect immediately after a DB import.
     try {
@@ -43,9 +61,6 @@ export async function POST(request) {
     return NextResponse.json({ success: true });
   } catch (error) {
     console.log("Error importing database:", error);
-    return NextResponse.json(
-      { error: error?.message || "Failed to import database" },
-      { status: 400 }
-    );
+    return apiError("Failed to import database", 500);
   }
 }

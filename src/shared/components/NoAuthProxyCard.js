@@ -1,11 +1,12 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useId, useState } from "react";
 import PropTypes from "prop-types";
 import Card from "./Card";
 import Select from "./Select";
 import Badge from "./Badge";
 import useSettingsStore from "@/store/settingsStore";
+import { notify } from "@/store/notificationStore";
 
 const NONE_PROXY_POOL_VALUE = "__none__";
 const STRATEGIES = [
@@ -15,31 +16,47 @@ const STRATEGIES = [
 ];
 
 export default function NoAuthProxyCard({ providerId }) {
+  const strategySelectId = useId();
   const [proxyPools, setProxyPools] = useState([]);
   const [proxyPoolId, setProxyPoolId] = useState(NONE_PROXY_POOL_VALUE);
   const [rotateStrategy, setRotateStrategy] = useState("none");
   const [saving, setSaving] = useState(false);
   const [savedFlash, setSavedFlash] = useState(false);
+  const [loadError, setLoadError] = useState(null);
+  const [reloadToken, setReloadToken] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
     Promise.all([
-      fetch("/api/proxy-pools?isActive=true", { cache: "no-store" }).then((r) => r.ok ? r.json() : { proxyPools: [] }),
-      useSettingsStore.getState().fetchSettings().then((d) => d || {}),
+      fetch("/api/proxy-pools?isActive=true", { cache: "no-store" }).then(async (r) => {
+        if (!r.ok) throw new Error(`Failed to fetch proxy pools (${r.status})`);
+        return r.json().catch(() => ({ proxyPools: [] }));
+      }),
+      useSettingsStore.getState().fetchSettings().then((d) => {
+        if (!d) throw new Error("Failed to fetch settings");
+        return d;
+      }),
     ]).then(([poolData, settingsData]) => {
       if (cancelled) return;
+      setLoadError(null);
       setProxyPools(poolData.proxyPools || []);
       const override = (settingsData.providerStrategies || {})[providerId] || {};
       setProxyPoolId(override.proxyPoolId || NONE_PROXY_POOL_VALUE);
       setRotateStrategy(override.rotateStrategy || "none");
-    }).catch(() => {});
+    }).catch((err) => {
+      if (cancelled) return;
+      setLoadError(err?.message || "Failed to load proxy settings");
+    });
     return () => { cancelled = true; };
-  }, [providerId]);
+  }, [providerId, reloadToken]);
 
-  const save = useCallback(async (poolId, strategy) => {
+  const save = useCallback(async (poolId, strategy, prevPoolId, prevStrategy) => {
     setSaving(true);
     try {
-      const data = (await useSettingsStore.getState().fetchSettings({ force: true })) || {};
+      const data = await useSettingsStore.getState().fetchSettings({ force: true });
+      if (!data) {
+        throw new Error("Failed to load current settings");
+      }
       const current = data.providerStrategies || {};
       const override = { ...(current[providerId] || {}) };
       if (poolId === NONE_PROXY_POOL_VALUE) delete override.proxyPoolId;
@@ -49,24 +66,31 @@ export default function NoAuthProxyCard({ providerId }) {
       const updated = { ...current };
       if (Object.keys(override).length === 0) delete updated[providerId];
       else updated[providerId] = override;
-      await useSettingsStore.getState().patchSettings({ providerStrategies: updated });
+      const saved = await useSettingsStore.getState().patchSettings({ providerStrategies: updated });
+      if (!saved) {
+        throw new Error("Failed to save proxy configuration");
+      }
       setSavedFlash(true);
       setTimeout(() => setSavedFlash(false), 1500);
     } catch (e) {
-      console.log("Save proxy config error:", e);
+      setProxyPoolId(prevPoolId);
+      setRotateStrategy(prevStrategy);
+      notify.error(e?.message || "Failed to save proxy configuration");
     } finally {
       setSaving(false);
     }
   }, [providerId]);
 
   const handlePoolChange = (newPoolId) => {
+    const prevPoolId = proxyPoolId;
     setProxyPoolId(newPoolId);
-    save(newPoolId, rotateStrategy);
+    save(newPoolId, rotateStrategy, prevPoolId, rotateStrategy);
   };
 
   const handleStrategyChange = (newStrategy) => {
+    const prevStrategy = rotateStrategy;
     setRotateStrategy(newStrategy);
-    save(proxyPoolId, newStrategy);
+    save(proxyPoolId, newStrategy, proxyPoolId, prevStrategy);
   };
 
   const canRotate = proxyPools.length >= 2;
@@ -85,6 +109,22 @@ export default function NoAuthProxyCard({ providerId }) {
         {savedFlash && <Badge variant="success" size="sm">Saved</Badge>}
       </div>
 
+      {loadError && (
+        <div role="alert" className="mb-4 flex items-center justify-between gap-2 rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-600 dark:text-red-400">
+          <span>{loadError}</span>
+          <button
+            type="button"
+            onClick={() => {
+              setLoadError(null);
+              setReloadToken((t) => t + 1);
+            }}
+            className="min-h-[44px] sm:min-h-0 shrink-0 rounded-md border border-red-500/30 bg-surface px-2.5 py-1 font-medium text-text-main hover:bg-surface-2 cursor-pointer"
+          >
+            Retry
+          </button>
+        </div>
+      )}
+
       <Select
         label="Proxy Pool"
         value={proxyPoolId}
@@ -98,12 +138,13 @@ export default function NoAuthProxyCard({ providerId }) {
       />
 
       <div className="flex flex-col gap-2 mt-4">
-        <label className="text-sm font-medium text-text-main">Rotation Strategy</label>
+        <label htmlFor={strategySelectId} className="text-sm font-medium text-text-main">Rotation Strategy</label>
         <select
+          id={strategySelectId}
           value={rotateStrategy}
           onChange={(e) => handleStrategyChange(e.target.value)}
           disabled={saving}
-          className="min-h-[44px] sm:min-h-0 py-2 px-3 text-sm text-text-main bg-white dark:bg-white/5 border border-black/10 dark:border-white/10 rounded-md focus:ring-1 focus:ring-primary/30 focus:border-primary/50 focus:outline-none transition-[border-color,box-shadow] duration-[140ms] disabled:opacity-50"
+          className="min-h-[44px] sm:min-h-[38px] py-2 px-3 text-base sm:text-sm text-text-main bg-white dark:bg-white/5 border border-black/10 dark:border-white/10 rounded-md focus:ring-1 focus:ring-primary/30 focus:border-primary/50 focus:outline-none transition-[border-color,box-shadow] duration-[140ms] disabled:opacity-50"
         >
           {STRATEGIES.map((s) => (
             <option key={s.value} value={s.value} disabled={s.value !== "none" && !canRotate}>

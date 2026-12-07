@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState } from "react";
 import PropTypes from "prop-types";
 import Modal from "@/shared/components/Modal";
 import Input from "@/shared/components/Input";
@@ -11,12 +11,16 @@ import Select from "@/shared/components/Select";
 import AzureDeploymentPoolFields from "@/shared/components/AzureDeploymentPoolFields";
 import { getAzureDeploymentPool, parseAzureDeploymentNames } from "open-sse/providers/azureDeployment.js";
 
+const NONE_PROXY_POOL_VALUE = "__none__";
+
 export default function EditConnectionModal({ isOpen, connection, proxyPools, onSave, onClose, onReconnect }) {
   const [formData, setFormData] = useState({
     name: "",
     priority: 1,
     apiKey: "",
   });
+  const [proxyPoolId, setProxyPoolId] = useState(NONE_PROXY_POOL_VALUE);
+  const [saveError, setSaveError] = useState(null);
   const [azureData, setAzureData] = useState({
     azureEndpoint: "",
     apiVersion: "2024-10-01-preview",
@@ -35,14 +39,20 @@ export default function EditConnectionModal({ isOpen, connection, proxyPools, on
   const [validating, setValidating] = useState(false);
   const [validationResult, setValidationResult] = useState(null);
   const [saving, setSaving] = useState(false);
+  const [prevConnection, setPrevConnection] = useState(null);
+  const [prevIsOpen, setPrevIsOpen] = useState(false);
 
-  useEffect(() => {
+  if (connection !== prevConnection || isOpen !== prevIsOpen) {
+    setPrevConnection(connection);
+    setPrevIsOpen(isOpen);
     if (connection) {
       setFormData({
         name: connection.name || "",
-        priority: connection.priority || 1,
+        priority: Math.max(1, Number.parseInt(connection.priority, 10) || 1),
         apiKey: "",
       });
+      setProxyPoolId(connection.providerSpecificData?.proxyPoolId || NONE_PROXY_POOL_VALUE);
+      setSaveError(null);
       // Load Azure-specific data if present
       if (connection.provider === "azure" && connection.providerSpecificData) {
         setAzureData({
@@ -76,7 +86,7 @@ export default function EditConnectionModal({ isOpen, connection, proxyPools, on
       setTestResult(null);
       setValidationResult(null);
     }
-  }, [connection, isOpen]);
+  }
 
   const isOAuth = connection?.authType === "oauth";
   const isAzure = connection?.provider === "azure";
@@ -108,8 +118,8 @@ export default function EditConnectionModal({ isOpen, connection, proxyPools, on
     setTestResult(null);
     try {
       const res = await fetch(`/api/providers/${connection.id}/test`, { method: "POST" });
-      const data = await res.json();
-      setTestResult(data.valid ? "success" : "failed");
+      const data = await res.json().catch(() => ({}));
+      setTestResult(res.ok && data.valid ? "success" : "failed");
     } catch {
       setTestResult("failed");
     } finally {
@@ -134,8 +144,8 @@ export default function EditConnectionModal({ isOpen, connection, proxyPools, on
           ...(providerRegions ? { providerSpecificData: buildRegionSpecificData() } : {}),
         }),
       });
-      const data = await res.json();
-      setValidationResult(data.valid ? "success" : "failed");
+      const data = await res.json().catch(() => ({}));
+      setValidationResult(res.ok && data.valid ? "success" : "failed");
     } catch {
       setValidationResult("failed");
     } finally {
@@ -146,11 +156,15 @@ export default function EditConnectionModal({ isOpen, connection, proxyPools, on
   const handleSubmit = async () => {
     if (!connection) return;
     setSaving(true);
+    setSaveError(null);
     try {
       const updates = {
         name: formData.name,
-        priority: formData.priority,
+        priority: Math.max(1, Number.parseInt(formData.priority, 10) || 1),
       };
+      if (Array.isArray(proxyPools)) {
+        updates.proxyPoolId = proxyPoolId === NONE_PROXY_POOL_VALUE ? null : proxyPoolId;
+      }
       if (!isOAuth && formData.apiKey) {
         updates.apiKey = formData.apiKey;
         let isValid = validationResult === "success";
@@ -170,8 +184,8 @@ export default function EditConnectionModal({ isOpen, connection, proxyPools, on
                 ...(providerRegions ? { providerSpecificData: buildRegionSpecificData() } : {}),
               }),
             });
-            const data = await res.json();
-            isValid = !!data.valid;
+            const data = await res.json().catch(() => ({}));
+            isValid = res.ok && !!data.valid;
             setValidationResult(isValid ? "success" : "failed");
           } catch {
             setValidationResult("failed");
@@ -211,6 +225,8 @@ export default function EditConnectionModal({ isOpen, connection, proxyPools, on
       }
       
       await onSave(updates);
+    } catch (err) {
+      setSaveError(err?.message || "Failed to save connection");
     } finally {
       setSaving(false);
     }
@@ -236,9 +252,28 @@ export default function EditConnectionModal({ isOpen, connection, proxyPools, on
         <Input
           label="Priority"
           type="number"
+          min={1}
           value={formData.priority}
-          onChange={(e) => setFormData({ ...formData, priority: Number.parseInt(e.target.value, 10) || 1 })}
+          onChange={(e) => {
+            const parsed = Number.parseInt(e.target.value, 10);
+            setFormData({ ...formData, priority: Number.isFinite(parsed) && parsed >= 1 ? parsed : 1 });
+          }}
         />
+
+        {Array.isArray(proxyPools) && (
+          <Select
+            label="Proxy Pool"
+            value={proxyPoolId}
+            onChange={(e) => setProxyPoolId(e.target.value)}
+            options={[
+              { value: NONE_PROXY_POOL_VALUE, label: "None (direct)" },
+              ...proxyPools.map((pool) => ({ value: pool.id, label: pool.name })),
+              ...(proxyPoolId !== NONE_PROXY_POOL_VALUE && !proxyPools.some((pool) => pool.id === proxyPoolId)
+                ? [{ value: proxyPoolId, label: `${proxyPoolId} (unavailable)` }]
+                : []),
+            ]}
+          />
+        )}
 
         {!isOAuth && (
           <>
@@ -253,7 +288,7 @@ export default function EditConnectionModal({ isOpen, connection, proxyPools, on
                 className="flex-1"
               />
               <div className="pt-6">
-                <Button onClick={handleValidate} disabled={!formData.apiKey || validating || saving} variant="secondary">
+                <Button type="button" onClick={handleValidate} disabled={!formData.apiKey || validating || saving} variant="secondary">
                   {validating ? "Checking..." : "Check"}
                 </Button>
               </div>
@@ -361,11 +396,11 @@ export default function EditConnectionModal({ isOpen, connection, proxyPools, on
 
         {!isCompatible && !isAzure && !isCloudflareAi && (
           <div className="flex items-center gap-3">
-            <Button onClick={handleTest} variant="secondary" disabled={testing}>
+            <Button type="button" onClick={handleTest} variant="secondary" disabled={testing}>
               {testing ? "Testing..." : "Test Connection"}
             </Button>
             {isOAuth && onReconnect && (
-              <Button onClick={() => onReconnect(connection)} variant="secondary" icon="sync" disabled={saving}>
+              <Button type="button" onClick={() => onReconnect(connection)} variant="secondary" icon="sync" disabled={saving}>
                 Reconnect
               </Button>
             )}
@@ -377,9 +412,16 @@ export default function EditConnectionModal({ isOpen, connection, proxyPools, on
           </div>
         )}
 
+        {saveError && (
+          <div role="alert" className="flex items-start gap-2 rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-600 dark:text-red-400">
+            <span aria-hidden="true" className="material-symbols-outlined text-[16px] shrink-0 mt-0.5">error</span>
+            <span className="break-words">{saveError}</span>
+          </div>
+        )}
+
         <div className="flex gap-2">
-          <Button onClick={handleSubmit} fullWidth disabled={saving || (isAzure && azureData.deploymentMode === "pool" && !azurePool.length)}>{saving ? "Saving..." : "Save"}</Button>
-          <Button onClick={onClose} variant="ghost" fullWidth>Cancel</Button>
+          <Button type="button" onClick={handleSubmit} fullWidth loading={saving} disabled={saving || (isAzure && azureData.deploymentMode === "pool" && !azurePool.length)}>{saving ? "Saving..." : "Save"}</Button>
+          <Button type="button" onClick={onClose} variant="ghost" fullWidth disabled={saving}>Cancel</Button>
         </div>
       </div>
     </Modal>

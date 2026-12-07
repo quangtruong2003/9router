@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useMemo, useCallback, useDeferredValue } from "react";
+import { useState, useEffect, useMemo, useCallback, useDeferredValue, useRef } from "react";
 import Card from "./Card";
 import Button from "./Button";
 import SegmentedControl from "./SegmentedControl";
@@ -16,43 +16,73 @@ export default function RequestLogger() {
   const [logs, setLogs] = useState([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [fetchError, setFetchError] = useState("");
   const [autoRefresh, setAutoRefresh] = useState(true);
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
+  const abortRef = useRef(null);
 
   const fetchLogs = useCallback(async (showLoading = true) => {
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+
     if (showLoading) setLoading(true);
     else setRefreshing(true);
     try {
-      const res = await fetch("/api/usage/request-logs", { cache: "no-store" });
-      if (res.ok) {
-        const data = await res.json();
-        setLogs(Array.isArray(data) ? data : []);
+      const res = await fetch("/api/usage/request-logs", {
+        cache: "no-store",
+        signal: controller.signal,
+      });
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(errData?.error || `Failed to load request logs (HTTP ${res.status})`);
       }
+      const data = await res.json().catch(() => []);
+      if (controller.signal.aborted) return;
+      setLogs(Array.isArray(data) ? data : []);
+      setFetchError("");
     } catch (error) {
+      if (error?.name === "AbortError" || controller.signal.aborted) return;
       console.error("Failed to fetch logs:", error);
+      setFetchError(error?.message || "Failed to load request logs");
     } finally {
-      if (showLoading) setLoading(false);
-      setRefreshing(false);
+      if (!controller.signal.aborted) {
+        if (showLoading) setLoading(false);
+        setRefreshing(false);
+      }
     }
   }, []);
 
   useEffect(() => {
-    let cancelled = false;
+    const controller = new AbortController();
     (async () => {
       try {
-        const res = await fetch("/api/usage/request-logs", { cache: "no-store" });
-        if (res.ok && !cancelled) {
-          const data = await res.json();
+        const res = await fetch("/api/usage/request-logs", {
+          cache: "no-store",
+          signal: controller.signal,
+        });
+        if (!res.ok) {
+          const errData = await res.json().catch(() => ({}));
+          throw new Error(errData?.error || `Failed to load request logs (HTTP ${res.status})`);
+        }
+        const data = await res.json().catch(() => []);
+        if (!controller.signal.aborted) {
           setLogs(Array.isArray(data) ? data : []);
+          setFetchError("");
         }
       } catch (error) {
+        if (error?.name === "AbortError" || controller.signal.aborted) return;
         console.error("Failed to fetch logs:", error);
+        setFetchError(error?.message || "Failed to load request logs");
       } finally {
-        if (!cancelled) setLoading(false);
+        if (!controller.signal.aborted) setLoading(false);
       }
     })();
-    return () => { cancelled = true; };
+    return () => {
+      controller.abort();
+      abortRef.current?.abort();
+    };
   }, []);
 
   useEffect(() => {
@@ -120,14 +150,14 @@ export default function RequestLogger() {
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Filter model, provider, account..."
               aria-label="Filter request logs"
-              className="h-10 sm:h-8 w-full rounded-lg border border-border bg-surface pl-8 pr-7 text-base sm:text-xs text-text-main placeholder:text-text-muted/70 focus:border-primary focus:outline-none"
+              className="h-11 sm:h-8 w-full rounded-lg border border-border bg-surface pl-8 pr-11 sm:pr-7 text-base sm:text-xs text-text-main placeholder:text-text-muted/70 focus:border-primary focus:outline-none"
             />
             {search && (
               <button
                 type="button"
                 onClick={() => setSearch("")}
                 aria-label="Clear log filter"
-                className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded p-1 text-text-muted hover:text-text-main"
+                className="absolute right-0 sm:right-1.5 top-1/2 -translate-y-1/2 flex size-11 sm:size-6 items-center justify-center rounded text-text-muted hover:text-text-main"
               >
                 <span aria-hidden="true" className="material-symbols-outlined text-[14px]">close</span>
               </button>
@@ -148,7 +178,7 @@ export default function RequestLogger() {
             onClick={() => setAutoRefresh((v) => !v)}
             role="switch"
             aria-checked={autoRefresh}
-            className="flex items-center gap-2 text-xs font-medium text-text-muted hover:text-text-main transition-colors"
+            className="flex min-h-[44px] sm:min-h-0 items-center gap-2 text-xs font-medium text-text-muted hover:text-text-main transition-colors"
           >
             <span>Auto Refresh (3s)</span>
             <span
@@ -175,10 +205,26 @@ export default function RequestLogger() {
         </div>
       </div>
 
+      {fetchError && logs.length > 0 && (
+        <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-2 text-xs text-red-600 dark:text-red-400">
+          <span>{fetchError}</span>
+          <Button size="xs" variant="secondary" icon="refresh" onClick={() => fetchLogs(false)}>
+            Retry
+          </Button>
+        </div>
+      )}
+
       <Card padding="none" className="overflow-hidden">
         <div className="p-0 overflow-x-auto max-h-[600px] overflow-y-auto font-mono text-xs">
           {loading && logs.length === 0 ? (
             <div className="p-8 text-center text-text-muted">Loading logs...</div>
+          ) : fetchError && logs.length === 0 ? (
+            <div className="p-8 text-center font-sans">
+              <p className="text-sm font-medium text-red-500">{fetchError}</p>
+              <Button size="xs" variant="secondary" icon="refresh" className="mt-2" onClick={() => fetchLogs(true)}>
+                Retry
+              </Button>
+            </div>
           ) : filteredLogs.length === 0 ? (
             <div className="p-8 text-center text-text-muted">
               {parsedLogs.length === 0 ? "No logs recorded yet." : "No logs match the current filter."}

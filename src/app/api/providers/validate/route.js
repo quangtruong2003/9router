@@ -14,6 +14,7 @@ import {
   isNousApiKeyAccepted,
 } from "open-sse/services/nous.js";
 import { normalizeProviderId } from "@/lib/providerNormalization";
+import { apiError, isNonEmptyString, parseJsonBody } from "@/lib/apiValidation";
 
 // Probe a webSearch/webFetch provider using its searchConfig/fetchConfig.
 // Returns true if API key is accepted (status !== 401 && !== 403).
@@ -92,9 +93,20 @@ async function probeMediaProvider(provider, apiKey) {
 // POST /api/providers/validate - Validate API key with provider
 export async function POST(request) {
   try {
-    const body = await request.json();
+    const parsed = await parseJsonBody(request);
+    if (!parsed.ok) return parsed.response;
+    const body = parsed.data;
+    if (!isNonEmptyString(body.provider)) {
+      return apiError("Provider and API key required", 400);
+    }
     const provider = normalizeProviderId(body.provider);
     const { apiKey, providerSpecificData } = body;
+    if (apiKey !== undefined && apiKey !== null && typeof apiKey !== "string") {
+      return apiError("API key must be a string", 400);
+    }
+    if (providerSpecificData !== undefined && providerSpecificData !== null && (typeof providerSpecificData !== "object" || Array.isArray(providerSpecificData))) {
+      return apiError("Invalid providerSpecificData", 400);
+    }
 
     const isNoAuth = AI_PROVIDERS[provider]?.noAuth === true;
     // Same exemption as the create route: a provider can name a providerSpecificData field
@@ -690,7 +702,10 @@ export async function POST(request) {
         }
       }
     } catch (err) {
-      error = err.message;
+      console.error("Provider validation probe error:", err?.name || "Error");
+      error = err?.name === "TimeoutError" || err?.name === "AbortError"
+        ? "Validation request timed out"
+        : "Validation request failed";
       isValid = false;
     }
 
@@ -700,6 +715,6 @@ export async function POST(request) {
     });
   } catch (error) {
     console.error("API key validation failed:", error?.name || "Error");
-    return NextResponse.json({ error: "Validation failed" }, { status: 500 });
+    return apiError("Validation failed", 500);
   }
 }

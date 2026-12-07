@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { deleteApiKey, getApiKeyById, updateApiKey } from "@/lib/localDb";
 import { validateKeyAccessInput } from "@/shared/utils/keyAccess.js";
+import { apiError, parseJsonBody } from "@/lib/apiValidation";
 
 // GET /api/keys/[id] - Get single key
 export async function GET(request, { params }) {
@@ -21,32 +22,35 @@ export async function GET(request, { params }) {
 export async function PUT(request, { params }) {
   try {
     const { id } = await params;
-    const body = await request.json().catch(() => null);
-    if (!body || typeof body !== "object" || Array.isArray(body)) {
-      return NextResponse.json({ error: "Invalid request body" }, { status: 400 });
-    }
-    const { name, isActive, access } = body;
+    const parsed = await parseJsonBody(request);
+    if (!parsed.ok) return parsed.response;
+    const { name, isActive, access } = parsed.data;
 
     const existing = await getApiKeyById(id);
     if (!existing) {
-      return NextResponse.json({ error: "Key not found" }, { status: 404 });
+      return apiError("Key not found", 404);
     }
 
     const updateData = {};
     if (name !== undefined) {
       if (typeof name !== "string") {
-        return NextResponse.json({ error: "Key name must be a string" }, { status: 400 });
+        return apiError("Key name must be a string", 400);
       }
       const trimmedName = name.trim();
       if (!trimmedName) {
-        return NextResponse.json({ error: "Key name cannot be empty" }, { status: 400 });
+        return apiError("Key name cannot be empty", 400);
       }
       if (trimmedName.length > 100) {
-        return NextResponse.json({ error: "Key name must be 100 characters or fewer" }, { status: 400 });
+        return apiError("Key name must be 100 characters or fewer", 400);
       }
       updateData.name = trimmedName;
     }
-    if (isActive !== undefined) updateData.isActive = isActive;
+    if (isActive !== undefined) {
+      if (typeof isActive !== "boolean") {
+        return apiError("isActive must be a boolean", 400);
+      }
+      updateData.isActive = isActive;
+    }
     if (access !== undefined) {
       const checked = validateKeyAccessInput(access);
       if (!checked.ok) return NextResponse.json({ error: checked.error }, { status: 400 });
@@ -58,7 +62,7 @@ export async function PUT(request, { params }) {
     return NextResponse.json({ key: updated });
   } catch (error) {
     console.log("Error updating key:", error);
-    return NextResponse.json({ error: "Failed to update key" }, { status: 500 });
+    return apiError("Failed to update key", 500);
   }
 }
 

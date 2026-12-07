@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { getApiKeys, createApiKey } from "@/lib/localDb";
 import { getConsistentMachineId } from "@/shared/utils/machineId";
+import { apiError, isNonEmptyString, parseJsonBody } from "@/lib/apiValidation";
 
 export const dynamic = "force-dynamic";
 
@@ -11,23 +12,28 @@ export async function GET() {
     return NextResponse.json({ keys });
   } catch (error) {
     console.log("Error fetching keys:", error);
-    return NextResponse.json({ error: "Failed to fetch keys" }, { status: 500 });
+    return apiError("Failed to fetch keys", 500);
   }
 }
 
 // POST /api/keys - Create new API key
 export async function POST(request) {
   try {
-    const body = await request.json();
-    const { name } = body;
+    const parsed = await parseJsonBody(request);
+    if (!parsed.ok) return parsed.response;
+    const { name } = parsed.data;
 
-    if (!name) {
-      return NextResponse.json({ error: "Name is required" }, { status: 400 });
+    if (!isNonEmptyString(name)) {
+      return apiError("Name is required", 400);
+    }
+    const trimmedName = name.trim();
+    if (trimmedName.length > 100) {
+      return apiError("Key name must be 100 characters or fewer", 400);
     }
 
     // Always get machineId from server
     const machineId = await getConsistentMachineId();
-    const apiKey = await createApiKey(name, machineId);
+    const apiKey = await createApiKey(trimmedName, machineId);
 
     return NextResponse.json({
       key: apiKey.key,
@@ -37,6 +43,6 @@ export async function POST(request) {
     }, { status: 201 });
   } catch (error) {
     console.log("Error creating key:", error);
-    return NextResponse.json({ error: "Failed to create key" }, { status: 500 });
+    return apiError("Failed to create key", 500);
   }
 }

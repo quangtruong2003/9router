@@ -8,6 +8,9 @@ import {
   ANTHROPIC_COMPATIBLE_PREFIX,
 } from "@/shared/constants/providers";
 import { testSingleConnection } from "../[id]/test/testUtils.js";
+import { apiError, isNonEmptyString, parseJsonBody } from "@/lib/apiValidation";
+
+const MAX_TEST_CONCURRENCY = 5;
 
 function getAuthGroup(providerId, connection = null) {
   // Prioritize authType from connection if available
@@ -42,11 +45,12 @@ function isCompatibleProvider(providerId) {
 // POST /api/providers/test-batch - Test multiple connections by group
 export async function POST(request) {
   try {
-    const body = await request.json();
-    const { mode, providerId } = body;
+    const parsed = await parseJsonBody(request);
+    if (!parsed.ok) return parsed.response;
+    const { mode, providerId } = parsed.data;
 
-    if (!mode) {
-      return NextResponse.json({ error: "mode is required" }, { status: 400 });
+    if (!isNonEmptyString(mode)) {
+      return apiError("mode is required", 400);
     }
 
     const allConnections = await getProviderConnections({ isActive: true });
@@ -81,37 +85,49 @@ export async function POST(request) {
       });
     }
 
-    const results = [];
-    for (const conn of connectionsToTest) {
-      try {
-        const data = await testSingleConnection(conn.id);
-        results.push({
-          provider: conn.provider,
-          connectionId: conn.id,
-          connectionName: conn.name || conn.email || conn.provider,
-          authType: conn.authType || getAuthGroup(conn.provider, conn),
-          valid: data.valid,
-          latencyMs: data.latencyMs || 0,
-          error: data.error || null,
-          diagnosis: data.diagnosis || null,
-          statusCode: data.statusCode || null,
-          testedAt: data.testedAt || new Date().toISOString(),
-        });
-      } catch (error) {
-        results.push({
-          provider: conn.provider,
-          connectionId: conn.id,
-          connectionName: conn.name || conn.email || conn.provider,
-          authType: conn.authType || getAuthGroup(conn.provider, conn),
-          valid: false,
-          latencyMs: 0,
-          error: error.message,
-          diagnosis: { type: "network_error", source: "local", code: null, message: error.message },
-          statusCode: null,
-          testedAt: new Date().toISOString(),
-        });
+    const results = new Array(connectionsToTest.length);
+    let nextIndex = 0;
+
+    async function runWorker() {
+      while (nextIndex < connectionsToTest.length) {
+        const currentIndex = nextIndex;
+        nextIndex += 1;
+        const conn = connectionsToTest[currentIndex];
+        try {
+          const data = await testSingleConnection(conn.id);
+          results[currentIndex] = {
+            provider: conn.provider,
+            connectionId: conn.id,
+            connectionName: conn.name || conn.email || conn.provider,
+            authType: conn.authType || getAuthGroup(conn.provider, conn),
+            valid: data.valid,
+            latencyMs: data.latencyMs || 0,
+            error: data.error || null,
+            diagnosis: data.diagnosis || null,
+            statusCode: data.statusCode || null,
+            testedAt: data.testedAt || new Date().toISOString(),
+          };
+        } catch (error) {
+          console.log(`Error testing connection ${conn.id}:`, error);
+          const safeError = "Connection test failed";
+          results[currentIndex] = {
+            provider: conn.provider,
+            connectionId: conn.id,
+            connectionName: conn.name || conn.email || conn.provider,
+            authType: conn.authType || getAuthGroup(conn.provider, conn),
+            valid: false,
+            latencyMs: 0,
+            error: safeError,
+            diagnosis: { type: "network_error", source: "local", code: null, message: safeError },
+            statusCode: null,
+            testedAt: new Date().toISOString(),
+          };
+        }
       }
     }
+
+    const workerCount = Math.min(MAX_TEST_CONCURRENCY, connectionsToTest.length);
+    await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
 
     return NextResponse.json({
       mode,
@@ -126,6 +142,6 @@ export async function POST(request) {
     });
   } catch (error) {
     console.log("Error in batch test:", error);
-    return NextResponse.json({ error: "Batch test failed" }, { status: 500 });
+    return apiError("Batch test failed", 500);
   }
 }

@@ -11,6 +11,7 @@ import { APP_CONFIG } from "@/shared/constants/config";
 import { getPreferredLocale } from "@/i18n/preference";
 import { LOCALE_FLAGS } from "@/shared/constants/locales";
 import useSettingsStore from "@/store/settingsStore";
+import { notify } from "@/store/notificationStore";
 
 const useIsoLayoutEffect = typeof window === "undefined" ? useEffect : useLayoutEffect;
 
@@ -55,6 +56,7 @@ export default function ProfilePage() {
   const [initialSettings] = useState(() => useSettingsStore.getState().settings);
   const [settings, setSettings] = useState(() => initialSettings || { fallbackStrategy: "fill-first" });
   const [loading, setLoading] = useState(() => !initialSettings);
+  const [fetchError, setFetchError] = useState("");
   const [passwords, setPasswords] = useState({ current: "", new: "", confirm: "" });
   const [passStatus, setPassStatus] = useState({ type: "", message: "" });
   const [passLoading, setPassLoading] = useState(false);
@@ -118,12 +120,16 @@ export default function ProfilePage() {
   );
 
   useEffect(() => {
+    let cancelled = false;
     useSettingsStore.getState().fetchSettings()
       .then((data) => {
+        if (cancelled) return;
         if (!data) {
+          setFetchError(useSettingsStore.getState().error || "Failed to load settings");
           setLoading(false);
           return;
         }
+        setFetchError("");
         setSettings(data);
         setOidcForm({
           authMode: data?.authMode || "password",
@@ -158,9 +164,14 @@ export default function ProfilePage() {
         setLoading(false);
       })
       .catch((err) => {
+        if (cancelled) return;
         console.error("Failed to fetch settings:", err);
+        setFetchError("Failed to load settings");
         setLoading(false);
       });
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   const updateOutboundProxy = async (e) => {
@@ -179,7 +190,7 @@ export default function ProfilePage() {
         }),
       });
 
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (res.ok) {
         setSettings((prev) => ({ ...prev, ...data }));
         useSettingsStore.getState().mergeSettings(data);
@@ -213,7 +224,7 @@ export default function ProfilePage() {
         body: JSON.stringify({ proxyUrl }),
       });
 
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (res.ok && data?.ok) {
         setProxyStatus({
           type: "success",
@@ -243,7 +254,7 @@ export default function ProfilePage() {
         body: JSON.stringify({ outboundProxyEnabled }),
       });
 
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (res.ok) {
         setSettings((prev) => ({ ...prev, ...data }));
         useSettingsStore.getState().mergeSettings(data);
@@ -282,7 +293,7 @@ export default function ProfilePage() {
         }),
       });
 
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
 
       if (res.ok) {
         setSettings((prev) => ({ ...prev, hasPassword: true }));
@@ -300,34 +311,42 @@ export default function ProfilePage() {
   };
 
   const updateFallbackStrategy = async (strategy) => {
+    const prev = settings.fallbackStrategy;
+    setSettings((s) => ({ ...s, fallbackStrategy: strategy }));
     try {
       const res = await fetch("/api/settings", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ fallbackStrategy: strategy }),
       });
-      if (res.ok) {
-        setSettings(prev => ({ ...prev, fallbackStrategy: strategy }));
-        useSettingsStore.getState().mergeSettings({ fallbackStrategy: strategy });
-      }
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.error || "Failed to update routing strategy");
+      setSettings((s) => ({ ...s, ...data }));
+      useSettingsStore.getState().mergeSettings(data);
     } catch (err) {
       console.error("Failed to update settings:", err);
+      setSettings((s) => ({ ...s, fallbackStrategy: prev }));
+      notify.error(err?.message || "Failed to update routing strategy");
     }
   };
 
   const updateComboStrategy = async (strategy) => {
+    const prev = settings.comboStrategy;
+    setSettings((s) => ({ ...s, comboStrategy: strategy }));
     try {
       const res = await fetch("/api/settings", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ comboStrategy: strategy }),
       });
-      if (res.ok) {
-        setSettings(prev => ({ ...prev, comboStrategy: strategy }));
-        useSettingsStore.getState().mergeSettings({ comboStrategy: strategy });
-      }
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.error || "Failed to update combo strategy");
+      setSettings((s) => ({ ...s, ...data }));
+      useSettingsStore.getState().mergeSettings(data);
     } catch (err) {
       console.error("Failed to update combo strategy:", err);
+      setSettings((s) => ({ ...s, comboStrategy: prev }));
+      notify.error(err?.message || "Failed to update combo strategy");
     }
   };
 
@@ -335,18 +354,22 @@ export default function ProfilePage() {
     const numLimit = parseInt(limit);
     if (isNaN(numLimit) || numLimit < 1) return;
 
+    const prev = settings.stickyRoundRobinLimit;
+    setSettings((s) => ({ ...s, stickyRoundRobinLimit: numLimit }));
     try {
       const res = await fetch("/api/settings", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ stickyRoundRobinLimit: numLimit }),
       });
-      if (res.ok) {
-        setSettings(prev => ({ ...prev, stickyRoundRobinLimit: numLimit }));
-        useSettingsStore.getState().mergeSettings({ stickyRoundRobinLimit: numLimit });
-      }
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.error || "Failed to update sticky limit");
+      setSettings((s) => ({ ...s, ...data }));
+      useSettingsStore.getState().mergeSettings(data);
     } catch (err) {
       console.error("Failed to update sticky limit:", err);
+      setSettings((s) => ({ ...s, stickyRoundRobinLimit: prev }));
+      notify.error(err?.message || "Failed to update sticky limit");
     }
   };
 
@@ -354,34 +377,42 @@ export default function ProfilePage() {
     const numLimit = parseInt(limit);
     if (isNaN(numLimit) || numLimit < 1) return;
 
+    const prev = settings.comboStickyRoundRobinLimit;
+    setSettings((s) => ({ ...s, comboStickyRoundRobinLimit: numLimit }));
     try {
       const res = await fetch("/api/settings", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ comboStickyRoundRobinLimit: numLimit }),
       });
-      if (res.ok) {
-        setSettings(prev => ({ ...prev, comboStickyRoundRobinLimit: numLimit }));
-        useSettingsStore.getState().mergeSettings({ comboStickyRoundRobinLimit: numLimit });
-      }
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.error || "Failed to update combo sticky limit");
+      setSettings((s) => ({ ...s, ...data }));
+      useSettingsStore.getState().mergeSettings(data);
     } catch (err) {
       console.error("Failed to update combo sticky limit:", err);
+      setSettings((s) => ({ ...s, comboStickyRoundRobinLimit: prev }));
+      notify.error(err?.message || "Failed to update combo sticky limit");
     }
   };
 
   const updateRequireLogin = async (requireLogin) => {
+    const prev = settings.requireLogin;
+    setSettings((s) => ({ ...s, requireLogin }));
     try {
       const res = await fetch("/api/settings", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ requireLogin }),
       });
-      if (res.ok) {
-        setSettings(prev => ({ ...prev, requireLogin }));
-        useSettingsStore.getState().mergeSettings({ requireLogin });
-      }
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.error || "Failed to update login requirement");
+      setSettings((s) => ({ ...s, ...data }));
+      useSettingsStore.getState().mergeSettings(data);
     } catch (err) {
       console.error("Failed to update require login:", err);
+      setSettings((s) => ({ ...s, requireLogin: prev }));
+      notify.error(err?.message || "Failed to update login requirement");
     }
   };
 
@@ -424,7 +455,7 @@ export default function ProfilePage() {
         body: JSON.stringify(payload),
       });
 
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (res.ok) {
         setSettings((prev) => ({ ...prev, ...data }));
         useSettingsStore.getState().mergeSettings(data);
@@ -620,7 +651,7 @@ export default function ProfilePage() {
         body: JSON.stringify(payload),
       });
 
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (res.ok) {
         setSettings((prev) => ({ ...prev, ...data }));
         useSettingsStore.getState().mergeSettings(data);
@@ -667,7 +698,7 @@ export default function ProfilePage() {
         }),
       });
 
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (res.ok && data.ok) {
         setSamlTestStatus({ type: "success", message: data.message || "SAML configuration verified!" });
       } else {
@@ -681,27 +712,37 @@ export default function ProfilePage() {
   };
 
   const updateObservabilityEnabled = async (enabled) => {
+    const prev = settings.enableObservability;
+    setSettings((s) => ({ ...s, enableObservability: enabled }));
     try {
       const res = await fetch("/api/settings", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ enableObservability: enabled }),
       });
-      if (res.ok) {
-        setSettings(prev => ({ ...prev, enableObservability: enabled }));
-        useSettingsStore.getState().mergeSettings({ enableObservability: enabled });
-      }
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.error || "Failed to update observability setting");
+      setSettings((s) => ({ ...s, ...data }));
+      useSettingsStore.getState().mergeSettings(data);
     } catch (err) {
       console.error("Failed to update enableObservability:", err);
+      setSettings((s) => ({ ...s, enableObservability: prev }));
+      notify.error(err?.message || "Failed to update observability setting");
     }
   };
 
   const reloadSettings = async () => {
+    setFetchError("");
     try {
       const data = await useSettingsStore.getState().fetchSettings({ force: true });
-      if (data) setSettings(data);
+      if (data) {
+        setSettings(data);
+      } else {
+        setFetchError(useSettingsStore.getState().error || "Failed to reload settings");
+      }
     } catch (err) {
       console.error("Failed to reload settings:", err);
+      setFetchError("Failed to reload settings");
     }
   };
 
@@ -847,6 +888,14 @@ export default function ProfilePage() {
 
   return (
     <div className="max-w-5xl mx-auto min-w-0">
+      {fetchError && (
+        <div role="alert" className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-2.5 text-xs text-red-600 dark:text-red-400">
+          <span>{fetchError}</span>
+          <Button size="xs" variant="secondary" icon="refresh" onClick={reloadSettings}>
+            Retry
+          </Button>
+        </div>
+      )}
       {/* Mobile / Tablet sliding segmented category bar */}
       <div className="lg:hidden mb-4 min-w-0">
         <SegmentedControl
@@ -1031,8 +1080,9 @@ export default function ProfilePage() {
               <form onSubmit={handlePasswordChange} className="flex flex-col gap-4 pt-4 border-t border-border/50">
                 {settings.hasPassword && (
                   <div className="flex flex-col gap-2">
-                    <label className="text-xs sm:text-sm font-medium">Current Password</label>
+                    <label htmlFor="profile-current-password" className="text-xs sm:text-sm font-medium">Current Password</label>
                     <Input
+                      id="profile-current-password"
                       type="password"
                       placeholder="Enter current password"
                       value={passwords.current}
@@ -1050,8 +1100,9 @@ export default function ProfilePage() {
                 )} */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div className="flex flex-col gap-2">
-                    <label className="text-xs sm:text-sm font-medium">New Password</label>
+                    <label htmlFor="profile-new-password" className="text-xs sm:text-sm font-medium">New Password</label>
                     <Input
+                      id="profile-new-password"
                       type="password"
                       placeholder="Enter new password"
                       value={passwords.new}
@@ -1060,8 +1111,9 @@ export default function ProfilePage() {
                     />
                   </div>
                   <div className="flex flex-col gap-2">
-                    <label className="text-xs sm:text-sm font-medium">Confirm New Password</label>
+                    <label htmlFor="profile-confirm-password" className="text-xs sm:text-sm font-medium">Confirm New Password</label>
                     <Input
+                      id="profile-confirm-password"
                       type="password"
                       placeholder="Confirm new password"
                       value={passwords.confirm}
@@ -1327,8 +1379,9 @@ export default function ProfilePage() {
 
                   <div className="grid grid-cols-1 gap-4">
                     <div className="flex flex-col gap-2">
-                      <label className="font-medium text-sm sm:text-base">Single Sign-On Service URL (samlEntryPoint)</label>
+                      <label htmlFor="profile-saml-entry-point" className="font-medium text-sm sm:text-base">Single Sign-On Service URL (samlEntryPoint)</label>
                       <Input
+                        id="profile-saml-entry-point"
                         placeholder="https://idp.example.com/app/saml/sso/..."
                         value={samlForm.samlEntryPoint}
                         onChange={(e) => updateSamlForm("samlEntryPoint", e.target.value)}
@@ -1337,8 +1390,9 @@ export default function ProfilePage() {
                     </div>
 
                     <div className="flex flex-col gap-2">
-                      <label className="font-medium text-sm sm:text-base">SP Entity ID / Audience (samlIssuer)</label>
+                      <label htmlFor="profile-saml-issuer" className="font-medium text-sm sm:text-base">SP Entity ID / Audience (samlIssuer)</label>
                       <Input
+                        id="profile-saml-issuer"
                         placeholder="urn:9router:sp"
                         value={samlForm.samlIssuer}
                         onChange={(e) => updateSamlForm("samlIssuer", e.target.value)}
@@ -1348,7 +1402,7 @@ export default function ProfilePage() {
 
                     <div className="flex flex-col gap-2">
                       <div className="flex items-center justify-between">
-                        <label className="font-medium text-sm sm:text-base">IdP X.509 Certificate (samlCert)</label>
+                        <label htmlFor="profile-saml-cert" className="font-medium text-sm sm:text-base">IdP X.509 Certificate (samlCert)</label>
                         <Button
                           type="button"
                           variant="outline"
@@ -1367,11 +1421,12 @@ export default function ProfilePage() {
                         />
                       </div>
                       <textarea
+                        id="profile-saml-cert"
                         rows={4}
                         placeholder="-----BEGIN CERTIFICATE-----&#10;MIIC...&#10;-----END CERTIFICATE-----"
                         value={samlForm.samlCert}
                         onChange={(e) => updateSamlForm("samlCert", e.target.value)}
-                        className="w-full p-2.5 rounded-lg border border-border bg-bg text-xs font-mono text-text-main focus:outline-none focus:border-primary"
+                        className="w-full p-2.5 rounded-lg border border-border bg-bg text-base sm:text-xs font-mono text-text-main focus:outline-none focus:border-primary"
                         disabled={loading || samlLoading}
                       />
                       <p className="text-xs text-text-muted">Paste raw Base64 certificate or PEM block.</p>
@@ -1379,8 +1434,9 @@ export default function ProfilePage() {
 
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                       <div className="flex flex-col gap-2">
-                        <label className="font-medium text-sm sm:text-base">Login Button Label</label>
+                        <label htmlFor="profile-saml-login-label" className="font-medium text-sm sm:text-base">Login Button Label</label>
                         <Input
+                          id="profile-saml-login-label"
                           placeholder="Sign in with SAML SSO"
                           value={samlForm.samlLoginLabel}
                           onChange={(e) => updateSamlForm("samlLoginLabel", e.target.value)}
@@ -1389,8 +1445,9 @@ export default function ProfilePage() {
                       </div>
 
                       <div className="flex flex-col gap-2">
-                        <label className="font-medium text-sm sm:text-base">Email Claim Attribute</label>
+                        <label htmlFor="profile-saml-email-claim" className="font-medium text-sm sm:text-base">Email Claim Attribute</label>
                         <Input
+                          id="profile-saml-email-claim"
                           placeholder="email"
                           value={samlForm.samlAttributeEmail}
                           onChange={(e) => updateSamlForm("samlAttributeEmail", e.target.value)}
@@ -1399,8 +1456,9 @@ export default function ProfilePage() {
                       </div>
 
                       <div className="flex flex-col gap-2">
-                        <label className="font-medium text-sm sm:text-base">Display Name Claim</label>
+                        <label htmlFor="profile-saml-name-claim" className="font-medium text-sm sm:text-base">Display Name Claim</label>
                         <Input
+                          id="profile-saml-name-claim"
                           placeholder="name"
                           value={samlForm.samlAttributeName}
                           onChange={(e) => updateSamlForm("samlAttributeName", e.target.value)}
@@ -1421,9 +1479,14 @@ export default function ProfilePage() {
                         variant="outline"
                         size="sm"
                         icon="content_copy"
-                        onClick={() => {
-                          navigator.clipboard.writeText(samlAcsUrl);
-                          setSamlStatus({ type: "success", message: "ACS URL copied to clipboard!" });
+                        onClick={async () => {
+                          try {
+                            await navigator.clipboard.writeText(samlAcsUrl);
+                            setSamlStatus({ type: "success", message: "ACS URL copied to clipboard!" });
+                          } catch {
+                            setSamlStatus({ type: "error", message: "Failed to copy ACS URL" });
+                            notify.error("Failed to copy ACS URL");
+                          }
                         }}
                       >
                         Copy
@@ -1485,8 +1548,9 @@ export default function ProfilePage() {
                 <div className="flex flex-col gap-4 pt-2 border-t border-border/50">
                   <div className="grid grid-cols-1 gap-4">
                     <div className="flex flex-col gap-2">
-                      <label className="font-medium text-sm sm:text-base">Issuer URL</label>
+                      <label htmlFor="profile-oidc-issuer" className="font-medium text-sm sm:text-base">Issuer URL</label>
                       <Input
+                        id="profile-oidc-issuer"
                         placeholder="https://auth.example.com/application/o/9router/"
                         value={oidcForm.oidcIssuerUrl}
                         onChange={(e) => updateOidcForm("oidcIssuerUrl", e.target.value)}
@@ -1495,8 +1559,9 @@ export default function ProfilePage() {
                     </div>
 
                     <div className="flex flex-col gap-2">
-                      <label className="font-medium text-sm sm:text-base">Client ID</label>
+                      <label htmlFor="profile-oidc-client-id" className="font-medium text-sm sm:text-base">Client ID</label>
                       <Input
+                        id="profile-oidc-client-id"
                         placeholder="9router-dashboard"
                         value={oidcForm.oidcClientId}
                         onChange={(e) => updateOidcForm("oidcClientId", e.target.value)}
@@ -1505,8 +1570,9 @@ export default function ProfilePage() {
                     </div>
 
                     <div className="flex flex-col gap-2">
-                      <label className="font-medium text-sm sm:text-base">Client Secret</label>
+                      <label htmlFor="profile-oidc-client-secret" className="font-medium text-sm sm:text-base">Client Secret</label>
                       <Input
+                        id="profile-oidc-client-secret"
                         type="password"
                         placeholder="Leave blank to keep existing secret"
                         value={oidcClientSecret}
@@ -1517,8 +1583,9 @@ export default function ProfilePage() {
                     </div>
 
                     <div className="flex flex-col gap-2">
-                      <label className="font-medium text-sm sm:text-base">Scopes</label>
+                      <label htmlFor="profile-oidc-scopes" className="font-medium text-sm sm:text-base">Scopes</label>
                       <Input
+                        id="profile-oidc-scopes"
                         placeholder="openid profile email"
                         value={oidcForm.oidcScopes}
                         onChange={(e) => updateOidcForm("oidcScopes", e.target.value)}
@@ -1527,8 +1594,9 @@ export default function ProfilePage() {
                     </div>
 
                     <div className="flex flex-col gap-2">
-                      <label className="font-medium text-sm sm:text-base">Login Button Label</label>
+                      <label htmlFor="profile-oidc-login-label" className="font-medium text-sm sm:text-base">Login Button Label</label>
                       <Input
+                        id="profile-oidc-login-label"
                         placeholder="Sign in with OIDC"
                         value={oidcForm.oidcLoginLabel}
                         onChange={(e) => updateOidcForm("oidcLoginLabel", e.target.value)}
@@ -1620,6 +1688,7 @@ export default function ProfilePage() {
                   type="number"
                   min="1"
                   max="10"
+                  aria-label="Sticky Limit"
                   value={settings.stickyRoundRobinLimit || 3}
                   onChange={(e) => updateStickyLimit(e.target.value)}
                   disabled={loading}
@@ -1656,6 +1725,7 @@ export default function ProfilePage() {
                   type="number"
                   min="1"
                   max="100"
+                  aria-label="Combo Sticky Limit"
                   value={settings.comboStickyRoundRobinLimit || 1}
                   onChange={(e) => updateComboStickyLimit(e.target.value)}
                   disabled={loading}
@@ -1702,8 +1772,9 @@ export default function ProfilePage() {
             {settings.outboundProxyEnabled === true && (
               <form onSubmit={updateOutboundProxy} className="flex flex-col gap-4 pt-2 border-t border-border/50">
                 <div className="flex flex-col gap-2">
-                  <label className="font-medium text-sm sm:text-base">Proxy URL</label>
+                  <label htmlFor="profile-proxy-url" className="font-medium text-sm sm:text-base">Proxy URL</label>
                   <Input
+                    id="profile-proxy-url"
                     placeholder="http://127.0.0.1:7897"
                     value={proxyForm.outboundProxyUrl}
                     onChange={(e) => setProxyForm((prev) => ({ ...prev, outboundProxyUrl: e.target.value }))}
@@ -1713,8 +1784,9 @@ export default function ProfilePage() {
                 </div>
 
                 <div className="flex flex-col gap-2 pt-2 border-t border-border/50">
-                  <label className="font-medium text-sm sm:text-base">No Proxy</label>
+                  <label htmlFor="profile-no-proxy" className="font-medium text-sm sm:text-base">No Proxy</label>
                   <Input
+                    id="profile-no-proxy"
                     placeholder="localhost,127.0.0.1"
                     value={proxyForm.outboundNoProxy}
                     onChange={(e) => setProxyForm((prev) => ({ ...prev, outboundNoProxy: e.target.value }))}
@@ -1847,6 +1919,7 @@ export default function ProfilePage() {
         </p>
         <Input
           type="password"
+          aria-label="Current password"
           value={dbAuth.password}
           onChange={(e) => setDbAuth((s) => ({ ...s, password: e.target.value }))}
           onKeyDown={(e) => { if (e.key === "Enter" && dbAuth.password) handleDbAuthConfirm(); }}

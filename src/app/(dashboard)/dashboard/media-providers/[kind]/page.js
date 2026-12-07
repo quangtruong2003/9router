@@ -3,7 +3,7 @@
 import { useParams, notFound, useRouter } from "next/navigation";
 import Link from "next/link";
 import { useEffect, useState } from "react";
-import { Card, Badge, Button, Toggle, AddCustomEmbeddingModal } from "@/shared/components";
+import { Card, Badge, Button, Toggle, AddCustomEmbeddingModal, ProvidersGridSkeleton } from "@/shared/components";
 import ProviderIcon from "@/shared/components/ProviderIcon";
 import { MEDIA_PROVIDER_KINDS, AI_PROVIDERS, getProvidersByKind } from "@/shared/constants/providers";
 import { notify } from "@/store/notificationStore";
@@ -145,6 +145,9 @@ export default function MediaProviderKindPage() {
   const [connections, setConnections] = useState([]);
   const [customNodes, setCustomNodes] = useState([]);
   const [combos, setCombos] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [reloadNonce, setReloadNonce] = useState(0);
   const [showAddCustomEmbedding, setShowAddCustomEmbedding] = useState(false);
 
   // webSearch/webFetch listing pages are merged into /web
@@ -160,23 +163,50 @@ export default function MediaProviderKindPage() {
 
   useEffect(() => {
     if (!kindConfig) return;
-    fetch("/api/providers", { cache: "no-store" })
-      .then((r) => r.json())
-      .then((d) => setConnections(d.connections || []))
-      .catch(() => {});
-    if (isEmbedding) {
-      fetch("/api/provider-nodes", { cache: "no-store" })
-        .then((r) => r.json())
-        .then((d) => setCustomNodes((d.nodes || []).filter((n) => n.type === "custom-embedding")))
-        .catch(() => {});
-    }
-    if (supportsCombo) {
-      fetch("/api/combos", { cache: "no-store" })
-        .then((r) => r.json())
-        .then((d) => setCombos(d.combos || []))
-        .catch(() => {});
-    }
-  }, [isEmbedding, supportsCombo, kindConfig]);
+    const controller = new AbortController();
+
+    Promise.all([
+      fetch("/api/providers", { cache: "no-store", signal: controller.signal }).then(async (r) => {
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(d?.error || `Failed to load providers (HTTP ${r.status})`);
+        return d;
+      }),
+      isEmbedding
+        ? fetch("/api/provider-nodes", { cache: "no-store", signal: controller.signal }).then(async (r) => {
+            const d = await r.json().catch(() => ({}));
+            if (!r.ok) throw new Error(d?.error || "Failed to load custom providers");
+            return d;
+          })
+        : Promise.resolve(null),
+      supportsCombo
+        ? fetch("/api/combos", { cache: "no-store", signal: controller.signal }).then(async (r) => {
+            const d = await r.json().catch(() => ({}));
+            if (!r.ok) throw new Error(d?.error || "Failed to load combos");
+            return d;
+          })
+        : Promise.resolve(null),
+    ])
+      .then(([provData, nodesData, combosData]) => {
+        if (controller.signal.aborted) return;
+        setError("");
+        setConnections(provData?.connections || []);
+        if (nodesData) {
+          setCustomNodes((nodesData.nodes || []).filter((n) => n.type === "custom-embedding"));
+        }
+        if (combosData) {
+          setCombos(combosData.combos || []);
+        }
+      })
+      .catch((err) => {
+        if (err?.name === "AbortError" || controller.signal.aborted) return;
+        setError(err?.message || "Failed to load providers");
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false);
+      });
+
+    return () => controller.abort();
+  }, [isEmbedding, supportsCombo, kindConfig, reloadNonce]);
 
   if (!kindConfig) return notFound();
 
@@ -195,18 +225,33 @@ export default function MediaProviderKindPage() {
 
   const handleToggleProvider = async (providerId, newActive) => {
     const providerConns = connections.filter((c) => c.provider === providerId);
+    const prevById = new Map(providerConns.map((c) => [c.id, c.isActive]));
     setConnections((prev) =>
       prev.map((c) => (c.provider === providerId ? { ...c, isActive: newActive } : c))
     );
-    await Promise.allSettled(
-      providerConns.map((c) =>
-        fetch(`/api/providers/${c.id}`, {
+    const results = await Promise.allSettled(
+      providerConns.map(async (c) => {
+        const res = await fetch(`/api/providers/${c.id}`, {
           method: "PUT",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ isActive: newActive }),
-        })
-      )
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return c.id;
+      })
     );
+    const failedIds = new Set();
+    results.forEach((result, idx) => {
+      if (result.status === "rejected") {
+        failedIds.add(providerConns[idx].id);
+      }
+    });
+    if (failedIds.size > 0) {
+      setConnections((prev) =>
+        prev.map((c) => (failedIds.has(c.id) ? { ...c, isActive: prevById.get(c.id) } : c))
+      );
+      notify.error("Failed to update provider status");
+    }
   };
 
   const handleCreateCombo = async () => {
@@ -215,17 +260,20 @@ export default function MediaProviderKindPage() {
     let i = 1;
     const existing = new Set(combos.map((c) => c.name));
     while (existing.has(name)) { name = `${base}-${i++}`; }
-    const res = await fetch("/api/combos", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name, models: [], kind }),
-    });
-    if (res.ok) {
-      const created = await res.json();
-      router.push(`/dashboard/media-providers/combo/${created.id}`);
-    } else {
-      const err = await res.json();
-      notify.error(err.error || "Failed to create combo");
+    try {
+      const res = await fetch("/api/combos", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name, models: [], kind }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        router.push(`/dashboard/media-providers/combo/${data.id}`);
+      } else {
+        notify.error(data.error || "Failed to create combo");
+      }
+    } catch {
+      notify.error("Failed to create combo");
     }
   };
 
@@ -247,36 +295,60 @@ export default function MediaProviderKindPage() {
         )}
       </div>
 
-      {supportsCombo && kindCombos.length > 0 && (
-        <ComboList combos={kindCombos} />
+      {error && (
+        <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-2.5 text-xs text-red-600 dark:text-red-400">
+          <span>{error}</span>
+          <Button
+            size="xs"
+            variant="secondary"
+            icon="refresh"
+            onClick={() => {
+              setLoading(true);
+              setError("");
+              setReloadNonce((n) => n + 1);
+            }}
+          >
+            Retry
+          </Button>
+        </div>
       )}
 
-      {allProviders.length === 0 ? (
-        <div className="text-center py-12 border border-dashed border-border rounded-xl text-text-muted text-sm">
-          No providers support <strong>{kindConfig.label}</strong> yet.
-        </div>
+      {loading && connections.length === 0 ? (
+        <ProvidersGridSkeleton />
       ) : (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
-          {providers.map((provider) => (
-            <MediaProviderCard
-              key={provider.id}
-              provider={provider}
-              kind={kind}
-              connections={connections}
-              onToggle={handleToggleProvider}
-            />
-          ))}
-          {customProviders.map((provider) => (
-            <MediaProviderCard
-              key={provider.id}
-              provider={provider}
-              kind={kind}
-              connections={connections}
-              isCustom
-              onToggle={handleToggleProvider}
-            />
-          ))}
-        </div>
+        <>
+          {supportsCombo && kindCombos.length > 0 && (
+            <ComboList combos={kindCombos} />
+          )}
+
+          {allProviders.length === 0 ? (
+            <div className="text-center py-12 border border-dashed border-border rounded-xl text-text-muted text-sm">
+              No providers support <strong>{kindConfig.label}</strong> yet.
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+              {providers.map((provider) => (
+                <MediaProviderCard
+                  key={provider.id}
+                  provider={provider}
+                  kind={kind}
+                  connections={connections}
+                  onToggle={handleToggleProvider}
+                />
+              ))}
+              {customProviders.map((provider) => (
+                <MediaProviderCard
+                  key={provider.id}
+                  provider={provider}
+                  kind={kind}
+                  connections={connections}
+                  isCustom
+                  onToggle={handleToggleProvider}
+                />
+              ))}
+            </div>
+          )}
+        </>
       )}
 
       {isEmbedding && (

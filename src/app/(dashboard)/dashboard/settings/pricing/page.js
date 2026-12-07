@@ -11,48 +11,55 @@ export default function PricingSettingsPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
-  const loadPricing = useCallback(async () => {
+  const loadPricing = useCallback(async (signal = undefined) => {
     setError("");
     try {
-      const response = await fetch("/api/pricing", { cache: "no-store" });
+      const response = await fetch("/api/pricing", {
+        cache: "no-store",
+        ...(signal ? { signal } : {}),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (signal?.aborted) return;
       if (response.ok) {
-        const data = await response.json();
         setCurrentPricing(data);
       } else {
-        setError(`Failed to load pricing (HTTP ${response.status})`);
+        setError(data?.error || `Failed to load pricing (HTTP ${response.status})`);
       }
     } catch (err) {
+      if (err?.name === "AbortError" || signal?.aborted) return;
       console.error("Failed to load pricing:", err);
       setError("Failed to load pricing data");
     } finally {
-      setLoading(false);
+      if (!signal?.aborted) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    let cancelled = false;
+    const controller = new AbortController();
     (async () => {
       try {
-        const response = await fetch("/api/pricing", { cache: "no-store" });
-        if (!cancelled) {
+        const response = await fetch("/api/pricing", {
+          cache: "no-store",
+          signal: controller.signal,
+        });
+        const data = await response.json().catch(() => ({}));
+        if (!controller.signal.aborted) {
           if (response.ok) {
-            const data = await response.json();
             setCurrentPricing(data);
             setError("");
           } else {
-            setError(`Failed to load pricing (HTTP ${response.status})`);
+            setError(data?.error || `Failed to load pricing (HTTP ${response.status})`);
           }
         }
       } catch (err) {
+        if (err?.name === "AbortError" || controller.signal.aborted) return;
         console.error("Failed to load pricing:", err);
-        if (!cancelled) setError("Failed to load pricing data");
+        setError("Failed to load pricing data");
       } finally {
-        if (!cancelled) setLoading(false);
+        if (!controller.signal.aborted) setLoading(false);
       }
     })();
-    return () => {
-      cancelled = true;
-    };
+    return () => controller.abort();
   }, []);
 
   const { providers, totalModels } = useMemo(() => {
@@ -167,7 +174,7 @@ export default function PricingSettingsPage() {
           {error ? (
             <div className="rounded-xl border border-red-500/25 bg-red-500/10 p-4 text-sm text-red-600 dark:text-red-400 flex items-center justify-between gap-3">
               <span>{error}</span>
-              <Button size="xs" variant="secondary" onClick={loadPricing}>Retry</Button>
+              <Button size="xs" variant="secondary" onClick={() => loadPricing()}>Retry</Button>
             </div>
           ) : providers.length > 0 ? (
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">

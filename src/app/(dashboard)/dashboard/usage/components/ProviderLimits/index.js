@@ -185,6 +185,8 @@ export default function ProviderLimits() {
   const [refreshingAll, setRefreshingAll] = useState(false);
   const [countdown, setCountdown] = useState(60);
   const [connectionsLoading, setConnectionsLoading] = useState(() => !initialPageCache);
+  const [connectionsError, setConnectionsError] = useState("");
+  const [reloadNonce, setReloadNonce] = useState(0);
   const [deletingId, setDeletingId] = useState(null);
   const [deleteConfirmId, setDeleteConfirmId] = useState(null);
   const [togglingId, setTogglingId] = useState(null);
@@ -282,9 +284,9 @@ export default function ProviderLimits() {
           `/api/providers/client?${params.toString()}`,
           signal ? { signal } : undefined,
         );
-        if (!response.ok) throw new Error("Failed to fetch connections");
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(data?.error || "Failed to fetch connections");
 
-        const data = await response.json();
         if (signal?.aborted) return [];
         const connectionList = data.connections || [];
         const nextProviderOptions = getProviderOptions(data.providerOptions);
@@ -292,6 +294,7 @@ export default function ProviderLimits() {
         const nextTotals = getSafeTotals(data.totals, connectionList.length);
         const resolvedPage = getPaginationPageValue(data.pagination, targetPage);
 
+        setConnectionsError("");
         setConnections(connectionList);
         setProviderOptions(nextProviderOptions);
         setPagination(nextPagination);
@@ -310,11 +313,8 @@ export default function ProviderLimits() {
       } catch (error) {
         if (error?.name === "AbortError" || signal?.aborted) return [];
         console.error("Error fetching connections:", error);
-        setConnections([]);
-        setProviderOptions([]);
-        setPagination({ page: 1, pageSize, total: 0, totalPages: 1 });
-        setTotals({ eligibleConnections: 0, providerFilteredConnections: 0 });
-        return [];
+        setConnectionsError(error?.message || "Failed to load provider connections");
+        return null;
       }
     },
     [accountFilter, page, pageSize, providerFilter],
@@ -536,27 +536,29 @@ export default function ProviderLimits() {
 
   const handleToggleConnectionActive = useCallback(
     async (id, isActive) => {
+      const previous = connections;
       setTogglingId(id);
+      setConnections((prev) => prev.map((c) => (c.id === id ? { ...c, isActive } : c)));
       try {
         const res = await fetch(`/api/providers/${id}`, {
           method: "PUT",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ isActive }),
         });
-        if (res.ok) {
-          setQuotaData((prev) => {
-            const next = { ...prev };
-            return next;
-          });
-          await reconcileConnectionsPage(fetchConnections, page);
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new Error(data?.error || "Failed to update connection status");
         }
+        await reconcileConnectionsPage(fetchConnections, page);
       } catch (error) {
         console.error("Error updating connection status:", error);
+        setConnections(previous);
+        notify.error(error?.message || "Failed to update connection status");
       } finally {
         setTogglingId(null);
       }
     },
-    [fetchConnections, page],
+    [connections, fetchConnections, page],
   );
 
   const handleUpdateConnection = useCallback(
@@ -570,16 +572,20 @@ export default function ProviderLimits() {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(formData),
         });
-        if (res.ok) {
-          await fetchConnections();
-          setShowEditModal(false);
-          setSelectedConnection(null);
-          if (USAGE_SUPPORTED_PROVIDERS.includes(provider)) {
-            await fetchQuota(connectionId, provider);
-          }
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new Error(data?.error || "Failed to update connection");
+        }
+        await fetchConnections();
+        setShowEditModal(false);
+        setSelectedConnection(null);
+        notify.success("Connection updated");
+        if (USAGE_SUPPORTED_PROVIDERS.includes(provider)) {
+          await fetchQuota(connectionId, provider);
         }
       } catch (error) {
         console.error("Error saving connection:", error);
+        throw error instanceof Error ? error : new Error("Failed to save connection");
       }
     },
     [selectedConnection, fetchConnections, fetchQuota],
@@ -631,7 +637,7 @@ export default function ProviderLimits() {
 
     try {
       const visibleConnections = await fetchConnections(page, controller.signal);
-      if (controller.signal.aborted) return;
+      if (controller.signal.aborted || !visibleConnections) return;
 
       setLoading(buildLoadingState(visibleConnections));
       setErrors((prev) =>
@@ -668,6 +674,7 @@ export default function ProviderLimits() {
       const visibleConnections = await fetchConnections(page, controller.signal);
       if (controller.signal.aborted) return;
       setConnectionsLoading(false);
+      if (!visibleConnections) return;
 
       // Revalidate quotas in background while preserving any cached rows on screen
       setLoading(buildLoadingState(visibleConnections));
@@ -686,7 +693,7 @@ export default function ProviderLimits() {
     return () => {
       controller.abort();
     };
-  }, [fetchConnections, fetchQuotasBounded, page, pageSize, accountFilter, providerFilter]);
+  }, [fetchConnections, fetchQuotasBounded, page, pageSize, accountFilter, providerFilter, reloadNonce]);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -740,6 +747,7 @@ export default function ProviderLimits() {
       if (!updated) throw new Error("Failed to save auto-ping settings");
     } catch {
       setAutoPingConfigs(previous);
+      notify.error("Failed to save auto-ping settings");
     }
   }, [autoPingConfigs]);
 
@@ -751,6 +759,7 @@ export default function ProviderLimits() {
     } catch (error) {
       console.error("Error updating quota visibility:", error);
       setQuotaVisibility(previousVisibility);
+      notify.error("Failed to update quota visibility");
     }
   }, []);
 
@@ -1008,6 +1017,33 @@ export default function ProviderLimits() {
     return <QuotaSkeleton />;
   }
 
+  if (!connectionsLoading && connectionsError && !hasEligibleConnections) {
+    return (
+      <Card padding="lg">
+        <div className="text-center py-12">
+          <span aria-hidden="true" className="material-symbols-outlined text-[48px] text-red-500">
+            error
+          </span>
+          <h3 className="mt-3 text-lg font-semibold text-text-primary">
+            Failed to Load Provider Quotas
+          </h3>
+          <p className="mt-1.5 text-sm text-text-muted max-w-md mx-auto">
+            {connectionsError}
+          </p>
+          <Button
+            size="sm"
+            variant="secondary"
+            icon="refresh"
+            className="mt-4"
+            onClick={() => setReloadNonce((n) => n + 1)}
+          >
+            Retry
+          </Button>
+        </div>
+      </Card>
+    );
+  }
+
   if (!connectionsLoading && !hasEligibleConnections) {
     return (
       <Card padding="lg">
@@ -1029,6 +1065,14 @@ export default function ProviderLimits() {
 
   return (
     <div className="space-y-6">
+      {connectionsError && (
+        <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-2.5 text-xs text-red-600 dark:text-red-400">
+          <span>{connectionsError}</span>
+          <Button size="xs" variant="secondary" icon="refresh" onClick={() => setReloadNonce((n) => n + 1)}>
+            Retry
+          </Button>
+        </div>
+      )}
       {/* Header Controls — always visible when eligible connections exist so user is never trapped */}
       <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
         {pageHealthSummary.measured > 0 ? (
@@ -1432,7 +1476,7 @@ export default function ProviderLimits() {
                                 ? `Use one ${resetLabel}. ${resetCreditCount} available.`
                                 : `No ${resetLabel}s available`
                             }
-                            className={`flex h-8 min-w-10 items-center justify-center gap-1 rounded-lg border px-2 text-[11px] font-medium tabular-nums transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary/60 disabled:cursor-not-allowed disabled:opacity-60 ${
+                            className={`flex min-h-[44px] min-w-[44px] sm:min-h-0 sm:h-8 sm:min-w-10 items-center justify-center gap-1 rounded-lg border px-2 text-[11px] font-medium tabular-nums transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary/60 disabled:cursor-not-allowed disabled:opacity-60 ${
                               resetCreditCount > 0
                                 ? "border-primary/30 bg-primary/5 text-primary hover:bg-primary/10"
                                 : "border-black/10 bg-black/[0.02] text-text-muted dark:border-white/10 dark:bg-white/[0.03]"
@@ -1450,7 +1494,7 @@ export default function ProviderLimits() {
                             onClick={() => (isCodex ? handleViewCodexResetCredits(conn) : handleViewClaudeResets(conn, claudeReset))}
                             disabled={isLoading || rowBusy}
                             aria-label={isCodex ? "View Codex reset credit expiry" : "View Claude Code reset expiry"}
-                            className="flex h-8 w-8 items-center justify-center rounded-lg border border-black/10 text-text-muted transition-colors hover:bg-black/5 hover:text-primary disabled:cursor-not-allowed disabled:opacity-50 dark:border-white/10 dark:hover:bg-white/5"
+                            className="flex min-h-[44px] min-w-[44px] sm:min-h-0 sm:min-w-0 sm:h-8 sm:w-8 items-center justify-center rounded-lg border border-black/10 text-text-muted transition-colors hover:bg-black/5 hover:text-primary disabled:cursor-not-allowed disabled:opacity-50 dark:border-white/10 dark:hover:bg-white/5"
                           >
                             <span className="material-symbols-outlined text-[17px]">schedule</span>
                           </button>
@@ -1482,7 +1526,7 @@ export default function ProviderLimits() {
                             type="button"
                             onClick={() => setScheduleConnection(conn)}
                             aria-label="Configure auto-ping"
-                            className={`flex h-8 w-8 items-center justify-center rounded-lg transition-colors hover:bg-black/5 dark:hover:bg-white/5 ${isActive ? "text-primary" : "text-text-muted"}`}
+                            className={`flex min-h-[44px] min-w-[44px] sm:min-h-0 sm:min-w-0 sm:h-8 sm:w-8 items-center justify-center rounded-lg transition-colors hover:bg-black/5 dark:hover:bg-white/5 ${isActive ? "text-primary" : "text-text-muted"}`}
                           >
                             <span className="material-symbols-outlined text-[18px]">bolt</span>
                           </button>
@@ -1495,7 +1539,7 @@ export default function ProviderLimits() {
                         onClick={() => refreshProvider(conn.id, conn.provider)}
                         disabled={isLoading || rowBusy}
                         aria-label="Refresh quota"
-                        className="flex h-8 w-8 items-center justify-center rounded-lg hover:bg-black/5 dark:hover:bg-white/5 transition-colors disabled:opacity-50"
+                        className="flex min-h-[44px] min-w-[44px] sm:min-h-0 sm:min-w-0 sm:h-8 sm:w-8 items-center justify-center rounded-lg hover:bg-black/5 dark:hover:bg-white/5 transition-colors disabled:opacity-50"
                       >
                         <span
                           className={`material-symbols-outlined text-[18px] text-text-muted ${isLoading ? "animate-spin" : ""}`}
@@ -1513,7 +1557,7 @@ export default function ProviderLimits() {
                         }}
                         disabled={rowBusy}
                         aria-label="Edit connection"
-                        className="flex h-8 w-8 items-center justify-center rounded-lg hover:bg-black/5 dark:hover:bg-white/5 text-text-muted hover:text-primary transition-colors disabled:opacity-50"
+                        className="flex min-h-[44px] min-w-[44px] sm:min-h-0 sm:min-w-0 sm:h-8 sm:w-8 items-center justify-center rounded-lg hover:bg-black/5 dark:hover:bg-white/5 text-text-muted hover:text-primary transition-colors disabled:opacity-50"
                       >
                         <span className="material-symbols-outlined text-[18px]">
                           edit
@@ -1526,7 +1570,7 @@ export default function ProviderLimits() {
                         onClick={() => handleDeleteConnection(conn.id)}
                         disabled={rowBusy}
                         aria-label="Delete connection"
-                        className="flex h-8 w-8 items-center justify-center rounded-lg hover:bg-red-500/10 text-red-500 transition-colors disabled:opacity-50"
+                        className="flex min-h-[44px] min-w-[44px] sm:min-h-0 sm:min-w-0 sm:h-8 sm:w-8 items-center justify-center rounded-lg hover:bg-red-500/10 text-red-500 transition-colors disabled:opacity-50"
                       >
                         <span
                           className={`material-symbols-outlined text-[18px] ${deletingId === conn.id ? "animate-pulse" : ""}`}
@@ -1629,7 +1673,7 @@ export default function ProviderLimits() {
                     setCustomPageSizeInput(String(nextPageSize));
                   }
                 }}
-                className="h-8 rounded-lg border border-black/10 bg-black/[0.02] px-2 text-xs text-text-primary outline-none transition-colors hover:bg-black/5 dark:border-white/10 dark:bg-white/[0.03] dark:hover:bg-white/10"
+                className="h-11 sm:h-8 rounded-lg border border-black/10 bg-black/[0.02] px-2 text-base sm:text-xs text-text-primary outline-none transition-colors hover:bg-black/5 dark:border-white/10 dark:bg-white/[0.03] dark:hover:bg-white/10"
                 aria-label="Accounts per page"
               >
                 {ACCOUNT_PAGE_SIZE_OPTIONS.map((option) => (
@@ -1669,7 +1713,7 @@ export default function ProviderLimits() {
                   setPageSize(nextPageSize);
                   setCustomPageSizeInput(String(nextPageSize));
                 }}
-                className="h-8 w-20 rounded-lg border border-black/10 bg-black/[0.02] px-2 text-xs text-text-primary outline-none transition-colors hover:bg-black/5 dark:border-white/10 dark:bg-white/[0.03] dark:hover:bg-white/10"
+                className="h-11 sm:h-8 w-20 rounded-lg border border-black/10 bg-black/[0.02] px-2 text-base sm:text-xs text-text-primary outline-none transition-colors hover:bg-black/5 dark:border-white/10 dark:bg-white/[0.03] dark:hover:bg-white/10"
                 aria-label="Custom accounts per page"
                 placeholder="Custom"
               />
@@ -1682,7 +1726,7 @@ export default function ProviderLimits() {
                 disabled={
                   pagination.page <= 1 || connectionsLoading || refreshingAll
                 }
-                className="flex h-8 items-center rounded-lg border border-black/10 px-3 text-xs text-text-primary transition-colors hover:bg-black/5 disabled:cursor-not-allowed disabled:opacity-40 dark:border-white/10 dark:hover:bg-white/5"
+                className="flex min-h-[44px] sm:min-h-0 sm:h-8 items-center rounded-lg border border-black/10 px-3 text-xs text-text-primary transition-colors hover:bg-black/5 disabled:cursor-not-allowed disabled:opacity-40 dark:border-white/10 dark:hover:bg-white/5"
               >
                 First Page
               </button>
@@ -1694,7 +1738,7 @@ export default function ProviderLimits() {
                 disabled={
                   pagination.page <= 1 || connectionsLoading || refreshingAll
                 }
-                className="flex h-8 w-8 items-center justify-center rounded-lg border border-black/10 text-text-primary transition-colors hover:bg-black/5 disabled:cursor-not-allowed disabled:opacity-40 dark:border-white/10 dark:hover:bg-white/5"
+                className="flex min-h-[44px] min-w-[44px] sm:min-h-0 sm:min-w-0 sm:h-8 sm:w-8 items-center justify-center rounded-lg border border-black/10 text-text-primary transition-colors hover:bg-black/5 disabled:cursor-not-allowed disabled:opacity-40 dark:border-white/10 dark:hover:bg-white/5"
                 aria-label="Previous accounts page"
               >
                 <span className="material-symbols-outlined text-[16px]">
@@ -1713,7 +1757,7 @@ export default function ProviderLimits() {
                   connectionsLoading ||
                   refreshingAll
                 }
-                className="flex h-8 w-8 items-center justify-center rounded-lg border border-black/10 text-text-primary transition-colors hover:bg-black/5 disabled:cursor-not-allowed disabled:opacity-40 dark:border-white/10 dark:hover:bg-white/5"
+                className="flex min-h-[44px] min-w-[44px] sm:min-h-0 sm:min-w-0 sm:h-8 sm:w-8 items-center justify-center rounded-lg border border-black/10 text-text-primary transition-colors hover:bg-black/5 disabled:cursor-not-allowed disabled:opacity-40 dark:border-white/10 dark:hover:bg-white/5"
                 aria-label="Next accounts page"
               >
                 <span className="material-symbols-outlined text-[16px]">
@@ -1728,7 +1772,7 @@ export default function ProviderLimits() {
                   connectionsLoading ||
                   refreshingAll
                 }
-                className="flex h-8 items-center rounded-lg border border-black/10 px-3 text-xs text-text-primary transition-colors hover:bg-black/5 disabled:cursor-not-allowed disabled:opacity-40 dark:border-white/10 dark:hover:bg-white/5"
+                className="flex min-h-[44px] sm:min-h-0 sm:h-8 items-center rounded-lg border border-black/10 px-3 text-xs text-text-primary transition-colors hover:bg-black/5 disabled:cursor-not-allowed disabled:opacity-40 dark:border-white/10 dark:hover:bg-white/5"
               >
                 Last Page
               </button>

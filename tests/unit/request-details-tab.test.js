@@ -31,7 +31,14 @@ beforeAll(async () => {
 });
 
 afterAll(() => {
-  if (tempDir) fs.rmSync(tempDir, { recursive: true, force: true });
+  try {
+    adapter?.close?.();
+  } catch { /* ignore */ }
+  if (tempDir) {
+    try {
+      fs.rmSync(tempDir, { recursive: true, force: true, maxRetries: 3 });
+    } catch { /* ignore Windows handle release timing */ }
+  }
   if (originalDataDir === undefined) delete process.env.DATA_DIR;
   else process.env.DATA_DIR = originalDataDir;
 });
@@ -237,11 +244,29 @@ describe("API route contract — validation boundary", () => {
     expect(body.pagination.pageSize).toBe(20);
   });
 
-  it("invalid startDate → route catches, returns 500 (not thrown)", async () => {
+  it("invalid startDate / endDate → returns 400 with { error }", async () => {
     const res = await GET(makeReq("startDate=not-a-date"));
-    expect(res.status).toBe(500);
+    expect(res.status).toBe(400);
     const body = await res.json();
     expect(body.error).toBeDefined();
+
+    const endRes = await GET(makeReq("endDate=2026-02-30"));
+    expect(endRes.status).toBe(400);
+    const endBody = await endRes.json();
+    expect(endBody.error).toBeDefined();
+  });
+
+  it("valid YYYY-MM-DD, datetime-local, and ISO-8601 date filters → 200", async () => {
+    for (const query of [
+      "startDate=2026-01-01&endDate=2026-12-31",
+      "startDate=2026-01-01T00:00&endDate=2026-12-31T23:59",
+      "startDate=2026-01-01T00:00:00Z&endDate=2026-12-31T23:59:59.999Z",
+    ]) {
+      const res = await GET(makeReq(query));
+      expect(res.status).toBe(200);
+      const body = await res.json();
+      expect(Array.isArray(body.details)).toBe(true);
+    }
   });
 
   it("valid request → 200 with details + pagination shape", async () => {

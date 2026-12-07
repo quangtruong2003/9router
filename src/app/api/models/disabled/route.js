@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { getDisabledModels, disableModels, enableModels } from "@/lib/disabledModelsDb";
+import { apiError, isNonEmptyString, parseJsonBody } from "@/lib/apiValidation";
 
 export const dynamic = "force-dynamic";
 
@@ -20,15 +21,17 @@ export async function GET(request) {
 // POST /api/models/disabled  body: { providerAlias, ids: [...] }
 export async function POST(request) {
   try {
-    const { providerAlias, ids } = await request.json();
-    if (!providerAlias || !Array.isArray(ids)) {
-      return NextResponse.json({ error: "providerAlias and ids[] required" }, { status: 400 });
+    const parsed = await parseJsonBody(request);
+    if (!parsed.ok) return parsed.response;
+    const { providerAlias, ids } = parsed.data;
+    if (!isNonEmptyString(providerAlias) || !Array.isArray(ids) || ids.some((id) => !isNonEmptyString(id))) {
+      return apiError("providerAlias and ids[] required", 400);
     }
-    await disableModels(providerAlias, ids);
+    await disableModels(providerAlias.trim(), ids.map((id) => id.trim()));
     return NextResponse.json({ success: true });
   } catch (error) {
     console.log("Error disabling models:", error);
-    return NextResponse.json({ error: "Failed to disable models" }, { status: 500 });
+    return apiError("Failed to disable models", 500);
   }
 }
 

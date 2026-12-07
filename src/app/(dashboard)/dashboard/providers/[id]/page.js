@@ -58,6 +58,7 @@ export default function ProviderDetailPage() {
   const { getCaps } = useModelCaps();
   const [connections, setConnections] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState(null);
   const [providerNode, setProviderNode] = useState(null);
   const [proxyPools, setProxyPools] = useState([]);
   const [showOAuthModal, setShowOAuthModal] = useState(false);
@@ -230,13 +231,13 @@ export default function ProviderDetailPage() {
     ? (providerNode?.prefix || providerId)
     : providerAlias;
 
-  const fetchDisabledModels = useCallback(async () => {
+  const fetchDisabledModels = useCallback(async ({ signal } = {}) => {
     try {
-      const res = await fetch(`/api/models/disabled?providerAlias=${encodeURIComponent(providerStorageAlias)}`, { cache: "no-store" });
-      const data = await res.json();
-      if (res.ok) setDisabledModelIds(data.ids || []);
+      const res = await fetch(`/api/models/disabled?providerAlias=${encodeURIComponent(providerStorageAlias)}`, { cache: "no-store", signal });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && !signal?.aborted) setDisabledModelIds(data.ids || []);
     } catch (error) {
-      console.log("Error fetching disabled models:", error);
+      if (error?.name !== "AbortError") console.log("Error fetching disabled models:", error);
     }
   }, [providerStorageAlias]);
 
@@ -247,18 +248,30 @@ export default function ProviderDetailPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ providerAlias: providerStorageAlias, ids: [modelId] }),
       });
-      if (res.ok) await fetchDisabledModels();
+      if (res.ok) {
+        await fetchDisabledModels();
+      } else {
+        const data = await res.json().catch(() => ({}));
+        notify.error(data.error || "Failed to disable model");
+      }
     } catch (error) {
       console.log("Error disabling model:", error);
+      notify.error("Failed to disable model");
     }
   };
 
   const handleEnableModel = async (modelId) => {
     try {
       const res = await fetch(`/api/models/disabled?providerAlias=${encodeURIComponent(providerStorageAlias)}&id=${encodeURIComponent(modelId)}`, { method: "DELETE" });
-      if (res.ok) await fetchDisabledModels();
+      if (res.ok) {
+        await fetchDisabledModels();
+      } else {
+        const data = await res.json().catch(() => ({}));
+        notify.error(data.error || "Failed to restore model");
+      }
     } catch (error) {
       console.log("Error enabling model:", error);
+      notify.error("Failed to restore model");
     }
   };
 
@@ -275,9 +288,15 @@ export default function ProviderDetailPage() {
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ providerAlias: providerStorageAlias, ids }),
           });
-          if (res.ok) await fetchDisabledModels();
+          if (res.ok) {
+            await fetchDisabledModels();
+          } else {
+            const data = await res.json().catch(() => ({}));
+            notify.error(data.error || "Failed to disable models");
+          }
         } catch (error) {
           console.log("Error disabling all models:", error);
+          notify.error("Failed to disable models");
         }
       }
     });
@@ -286,34 +305,40 @@ export default function ProviderDetailPage() {
   const handleEnableAll = async () => {
     try {
       const res = await fetch(`/api/models/disabled?providerAlias=${encodeURIComponent(providerStorageAlias)}`, { method: "DELETE" });
-      if (res.ok) await fetchDisabledModels();
+      if (res.ok) {
+        await fetchDisabledModels();
+      } else {
+        const data = await res.json().catch(() => ({}));
+        notify.error(data.error || "Failed to restore models");
+      }
     } catch (error) {
       console.log("Error enabling all models:", error);
+      notify.error("Failed to restore models");
     }
   };
 
   // Define callbacks BEFORE the useEffect that uses them
-  const fetchAliases = useCallback(async () => {
+  const fetchAliases = useCallback(async ({ signal } = {}) => {
     try {
-      const res = await fetch("/api/models/alias");
-      const data = await res.json();
-      if (res.ok) {
+      const res = await fetch("/api/models/alias", { cache: "no-store", signal });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && !signal?.aborted) {
         setModelAliases(data.aliases || {});
       }
     } catch (error) {
-      console.log("Error fetching aliases:", error);
+      if (error?.name !== "AbortError") console.log("Error fetching aliases:", error);
     }
   }, []);
 
-  const fetchCustomModels = useCallback(async () => {
+  const fetchCustomModels = useCallback(async ({ signal } = {}) => {
     try {
-      const res = await fetch("/api/models/custom", { cache: "no-store" });
-      const data = await res.json();
-      if (res.ok) {
+      const res = await fetch("/api/models/custom", { cache: "no-store", signal });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && !signal?.aborted) {
         setCustomModels(data.models || []);
       }
     } catch (error) {
-      console.log("Error fetching custom models:", error);
+      if (error?.name !== "AbortError") console.log("Error fetching custom models:", error);
     }
   }, []);
 
@@ -326,17 +351,25 @@ export default function ProviderDetailPage() {
       .catch(() => {});
   }, [providerId]);
 
-  const fetchConnections = useCallback(async () => {
+  const fetchConnections = useCallback(async ({ signal } = {}) => {
     try {
       const [connectionsRes, nodesRes, proxyPoolsRes, settingsData] = await Promise.all([
-        fetch("/api/providers", { cache: "no-store" }),
-        fetch("/api/provider-nodes", { cache: "no-store" }),
-        fetch("/api/proxy-pools?isActive=true", { cache: "no-store" }),
+        fetch("/api/providers", { cache: "no-store", signal }),
+        fetch("/api/provider-nodes", { cache: "no-store", signal }),
+        fetch("/api/proxy-pools?isActive=true", { cache: "no-store", signal }),
         useSettingsStore.getState().fetchSettings().then((d) => d || {}),
       ]);
-      const connectionsData = await connectionsRes.json();
-      const nodesData = await nodesRes.json();
-      const proxyPoolsData = await proxyPoolsRes.json();
+      const connectionsData = await connectionsRes.json().catch(() => ({}));
+      const nodesData = await nodesRes.json().catch(() => ({}));
+      const proxyPoolsData = await proxyPoolsRes.json().catch(() => ({}));
+      if (signal?.aborted) return;
+
+      if (!connectionsRes.ok || !nodesRes.ok) {
+        setLoadError("Failed to load provider details. Please try again.");
+      } else {
+        setLoadError(null);
+      }
+
       if (connectionsRes.ok) {
         const filtered = (connectionsData.connections || []).filter(c => c.provider === providerId);
         setConnections(filtered);
@@ -361,21 +394,25 @@ export default function ProviderDetailPage() {
         // Retry a few times before showing "Provider not found".
         if (!node && isCompatible) {
           for (let attempt = 0; attempt < 3; attempt += 1) {
+            if (signal?.aborted) return;
             await new Promise((resolve) => setTimeout(resolve, 150));
-            const retryRes = await fetch("/api/provider-nodes", { cache: "no-store" });
+            const retryRes = await fetch("/api/provider-nodes", { cache: "no-store", signal });
             if (!retryRes.ok) continue;
-            const retryData = await retryRes.json();
+            const retryData = await retryRes.json().catch(() => ({}));
             node = (retryData.nodes || []).find((entry) => entry.id === providerId) || null;
             if (node) break;
           }
         }
 
-        setProviderNode(node);
+        if (!signal?.aborted) setProviderNode(node);
       }
     } catch (error) {
-      console.log("Error fetching connections:", error);
+      if (error?.name !== "AbortError") {
+        console.log("Error fetching connections:", error);
+        setLoadError("Failed to load provider details. Please try again.");
+      }
     } finally {
-      setLoading(false);
+      if (!signal?.aborted) setLoading(false);
     }
   }, [providerId, isCompatible]);
 
@@ -386,18 +423,22 @@ export default function ProviderDetailPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(formData),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (res.ok) {
         setProviderNode(data.node);
         await fetchConnections();
         setShowEditNodeModal(false);
+        notify.success("Provider node updated");
+      } else {
+        notify.error(data.error || "Failed to update provider node");
       }
     } catch (error) {
       console.log("Error updating provider node:", error);
+      notify.error("Failed to update provider node");
     }
   };
 
-  const saveProviderStrategy = async (strategy, stickyLimit) => {
+  const saveProviderStrategy = async (strategy, stickyLimit, prevStrategy, prevSticky) => {
     try {
       const settingsData = (await useSettingsStore.getState().fetchSettings({ force: true })) || {};
       const current = settingsData.providerStrategies || {};
@@ -416,26 +457,33 @@ export default function ProviderDetailPage() {
         updated[providerId] = override;
       }
 
-      await useSettingsStore.getState().patchSettings({ providerStrategies: updated });
+      const ok = await useSettingsStore.getState().patchSettings({ providerStrategies: updated });
+      if (!ok) throw new Error("Failed to save routing strategy");
     } catch (error) {
       console.log("Error saving provider strategy:", error);
+      if (prevStrategy !== undefined) setProviderStrategy(prevStrategy);
+      if (prevSticky !== undefined) setProviderStickyLimit(prevSticky);
+      notify.error("Failed to save routing strategy");
     }
   };
 
   const handleRoundRobinToggle = (enabled) => {
+    const prevStrategy = providerStrategy;
+    const prevSticky = providerStickyLimit;
     const strategy = enabled ? "round-robin" : null;
     const sticky = enabled ? (providerStickyLimit || "1") : providerStickyLimit;
     if (enabled && !providerStickyLimit) setProviderStickyLimit("1");
     setProviderStrategy(strategy);
-    saveProviderStrategy(strategy, sticky);
+    saveProviderStrategy(strategy, sticky, prevStrategy, prevSticky);
   };
 
   const handleStickyLimitChange = (value) => {
+    const prevSticky = providerStickyLimit;
     setProviderStickyLimit(value);
-    saveProviderStrategy("round-robin", value);
+    saveProviderStrategy("round-robin", value, providerStrategy, prevSticky);
   };
 
-  const saveThinkingConfig = async (mode) => {
+  const saveThinkingConfig = async (mode, prevMode) => {
     try {
       const settingsData = (await useSettingsStore.getState().fetchSettings({ force: true })) || {};
       const current = settingsData.providerThinking || {};
@@ -445,26 +493,34 @@ export default function ProviderDetailPage() {
       } else {
         updated[providerId] = { mode };
       }
-      await useSettingsStore.getState().patchSettings({ providerThinking: updated });
+      const ok = await useSettingsStore.getState().patchSettings({ providerThinking: updated });
+      if (!ok) throw new Error("Failed to save thinking mode");
     } catch (error) {
       console.log("Error saving thinking config:", error);
+      if (prevMode !== undefined) setThinkingMode(prevMode);
+      notify.error("Failed to save thinking mode");
     }
   };
 
   const handleThinkingModeChange = (mode) => {
+    const prevMode = thinkingMode;
     setThinkingMode(mode);
-    saveThinkingConfig(mode);
+    saveThinkingConfig(mode, prevMode);
   };
 
   const saveAutoPing = async (next) => {
     const autoPingSettingsKey = AUTO_PING_SETTINGS_KEYS[providerId];
     if (!autoPingSettingsKey) return;
 
+    const prevAutoPing = autoPing;
     setAutoPing(next);
     try {
-      await useSettingsStore.getState().patchSettings({ [autoPingSettingsKey]: next });
+      const ok = await useSettingsStore.getState().patchSettings({ [autoPingSettingsKey]: next });
+      if (!ok) throw new Error("Failed to save auto-ping settings");
     } catch (error) {
       console.log("Error saving auto-ping config:", error);
+      setAutoPing(prevAutoPing);
+      notify.error("Failed to save auto-ping settings");
     }
   };
 
@@ -477,10 +533,12 @@ export default function ProviderDetailPage() {
   };
 
   useEffect(() => {
-    fetchConnections();
-    fetchAliases();
-    fetchCustomModels();
-    fetchDisabledModels();
+    const controller = new AbortController();
+    fetchConnections({ signal: controller.signal });
+    fetchAliases({ signal: controller.signal });
+    fetchCustomModels({ signal: controller.signal });
+    fetchDisabledModels({ signal: controller.signal });
+    return () => { controller.abort(); };
   }, [fetchConnections, fetchAliases, fetchCustomModels, fetchDisabledModels]);
 
   // Live per-connection catalogs (cursor, zed): the static registry carries
@@ -545,11 +603,12 @@ export default function ProviderDetailPage() {
       if (res.ok) {
         await fetchAliases();
       } else {
-        const data = await res.json();
+        const data = await res.json().catch(() => ({}));
         notify.error(data.error || "Failed to set alias");
       }
     } catch (error) {
       console.log("Error setting alias:", error);
+      notify.error("Failed to set alias");
     }
   };
 
@@ -560,9 +619,13 @@ export default function ProviderDetailPage() {
       });
       if (res.ok) {
         await fetchAliases();
+      } else {
+        const data = await res.json().catch(() => ({}));
+        notify.error(data.error || "Failed to delete alias");
       }
     } catch (error) {
       console.log("Error deleting alias:", error);
+      notify.error("Failed to delete alias");
     }
   };
 
@@ -578,12 +641,16 @@ export default function ProviderDetailPage() {
       if (res.ok) {
         await fetchCustomModels();
         if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent("customModelChanged"));
+        return true;
       } else {
-        const data = await res.json();
+        const data = await res.json().catch(() => ({}));
         notify.error(data.error || "Failed to add custom model");
+        return false;
       }
     } catch (error) {
       console.log("Error adding custom model:", error);
+      notify.error("Failed to add custom model");
+      return false;
     }
   };
 
@@ -594,9 +661,13 @@ export default function ProviderDetailPage() {
       if (res.ok) {
         await fetchCustomModels();
         if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent("customModelChanged"));
+      } else {
+        const data = await res.json().catch(() => ({}));
+        notify.error(data.error || "Failed to remove custom model");
       }
     } catch (error) {
       console.log("Error deleting custom model:", error);
+      notify.error("Failed to remove custom model");
     }
   };
 
@@ -612,7 +683,7 @@ export default function ProviderDetailPage() {
     setImportingQoderModels(true);
     try {
       const res = await fetch(`/api/providers/${activeConnection.id}/models`);
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         notify.error(data.error || translate("Failed to fetch models"));
         return;
@@ -633,7 +704,7 @@ export default function ProviderDetailPage() {
             body: JSON.stringify({ providerAlias: providerStorageAlias, id, type: "llm", name: model.name || id }),
           });
           if (!saved.ok) {
-            const error = await saved.json();
+            const error = await saved.json().catch(() => ({}));
             throw new Error(error.error || "Failed to save model");
           }
         }
@@ -686,7 +757,7 @@ export default function ProviderDetailPage() {
     setImportingClineModels(true);
     try {
       const res = await fetch(`/api/providers/${activeConnection.id}/models`);
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         notify.error(data.error || translate("Failed to fetch models"));
         return;
@@ -761,8 +832,8 @@ export default function ProviderDetailPage() {
 
         try {
           const res = await fetch(`/api/providers/${connection.id}/test`, { method: "POST" });
-          const data = await res.json();
-          const valid = !!data.valid;
+          const data = await res.json().catch(() => ({}));
+          const valid = res.ok && !!data.valid;
 
           if (valid) {
             passed += 1;
@@ -895,9 +966,14 @@ export default function ProviderDetailPage() {
           const res = await fetch(`/api/providers/${id}`, { method: "DELETE" });
           if (res.ok) {
             setConnections(prev => prev.filter(c => c.id !== id));
+            notify.success("Connection deleted");
+          } else {
+            const data = await res.json().catch(() => ({}));
+            notify.error(data.error || "Failed to delete connection");
           }
         } catch (error) {
           console.log("Error deleting connection:", error);
+          notify.error("Failed to delete connection");
         }
       }
     });
@@ -988,38 +1064,48 @@ export default function ProviderDetailPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(formData),
       });
-      if (res.ok) {
-        await fetchConnections();
-        setShowEditModal(false);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || "Failed to update connection");
       }
+      await fetchConnections();
+      setShowEditModal(false);
+      notify.success("Connection updated");
     } catch (error) {
       console.log("Error updating connection:", error);
+      throw error instanceof Error ? error : new Error("Failed to update connection");
     }
   };
 
   const handleUpdateConnectionStatus = async (id, isActive) => {
+    const prevActive = connections.find((c) => c.id === id)?.isActive;
+    setConnections(prev => prev.map(c => c.id === id ? { ...c, isActive } : c));
     try {
       const res = await fetch(`/api/providers/${id}`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ isActive }),
       });
-      if (res.ok) {
-        setConnections(prev => prev.map(c => c.id === id ? { ...c, isActive } : c));
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        setConnections(prev => prev.map(c => c.id === id ? { ...c, isActive: prevActive } : c));
+        notify.error(data.error || "Failed to update connection status");
       }
     } catch (error) {
       console.log("Error updating connection status:", error);
+      setConnections(prev => prev.map(c => c.id === id ? { ...c, isActive: prevActive } : c));
+      notify.error("Failed to update connection status");
     }
   };
 
   const handleSwapPriority = async (index1, index2) => {
-    // Optimistic update state
+    const prevConnections = connections;
     const newConnections = [...connections];
     [newConnections[index1], newConnections[index2]] = [newConnections[index2], newConnections[index1]];
     setConnections(newConnections);
 
     try {
-      await Promise.all([
+      const [res1, res2] = await Promise.all([
         fetch(`/api/providers/${newConnections[index1].id}`, {
           method: "PUT",
           headers: { "Content-Type": "application/json" },
@@ -1031,8 +1117,15 @@ export default function ProviderDetailPage() {
           body: JSON.stringify({ priority: index2 }),
         }),
       ]);
+      if (!res1.ok || !res2.ok) {
+        setConnections(prevConnections);
+        notify.error("Failed to reorder connections");
+        await fetchConnections();
+      }
     } catch (error) {
       console.log("Error swapping priority:", error);
+      setConnections(prevConnections);
+      notify.error("Failed to reorder connections");
       await fetchConnections();
     }
   };
@@ -1146,6 +1239,7 @@ export default function ProviderDetailPage() {
                 type="checkbox"
                 checked={isSelected(conn.id)}
                 onChange={() => toggleSelectConnection(conn.id)}
+                aria-label={`Select ${conn.name || conn.email || "connection"}`}
                 className="h-4 w-4 rounded border-gray-300 text-primary focus:ring-primary"
               />
             </div>
@@ -1180,9 +1274,14 @@ export default function ProviderDetailPage() {
                           ? { ...c, providerSpecificData: { ...c.providerSpecificData, proxyPoolId: proxyPoolId || null } }
                           : c
                       ));
+                      notify.success("Proxy updated");
+                    } else {
+                      const data = await res.json().catch(() => ({}));
+                      notify.error(data.error || "Failed to update proxy");
                     }
                   } catch (error) {
                     console.log("Error updating proxy:", error);
+                    notify.error("Failed to update proxy");
                   }
                 }}
                 onEdit={() => {
@@ -1213,27 +1312,30 @@ export default function ProviderDetailPage() {
       <div className="flex flex-col gap-3">
         <div className="flex flex-col">
           <button
+            type="button"
             onClick={handleApplyOneToOne}
             disabled={bulkUpdatingProxy || activePools.length === 0}
-            className="flex items-center gap-2 rounded-lg px-3 py-2 text-left transition-colors hover:bg-black/[0.04] dark:hover:bg-white/[0.04] disabled:cursor-not-allowed disabled:opacity-50"
+            className="flex min-h-[44px] sm:min-h-0 items-center gap-2 rounded-lg px-3 py-2 text-left transition-colors hover:bg-black/[0.04] dark:hover:bg-white/[0.04] disabled:cursor-not-allowed disabled:opacity-50"
           >
             <span className="material-symbols-outlined text-text-muted text-[18px]">sync_alt</span>
             <span className="text-sm text-text-main">One-to-one (rotate)</span>
           </button>
           <button
+            type="button"
             onClick={() => handleApplySinglePool(null)}
             disabled={bulkUpdatingProxy}
-            className="flex items-center gap-2 rounded-lg px-3 py-2 text-left transition-colors hover:bg-black/[0.04] dark:hover:bg-white/[0.04] disabled:cursor-not-allowed disabled:opacity-50"
+            className="flex min-h-[44px] sm:min-h-0 items-center gap-2 rounded-lg px-3 py-2 text-left transition-colors hover:bg-black/[0.04] dark:hover:bg-white/[0.04] disabled:cursor-not-allowed disabled:opacity-50"
           >
             <span className="material-symbols-outlined text-text-muted text-[18px]">link_off</span>
             <span className="text-sm text-text-main">None (unbind all)</span>
           </button>
           {proxyPools.map((pool) => (
             <button
+              type="button"
               key={pool.id}
               onClick={() => handleApplySinglePool(pool.id)}
               disabled={bulkUpdatingProxy || pool.isActive !== true}
-              className="flex items-center gap-2 rounded-lg px-3 py-2 text-left transition-colors hover:bg-black/[0.04] dark:hover:bg-white/[0.04] disabled:cursor-not-allowed disabled:opacity-50"
+              className="flex min-h-[44px] sm:min-h-0 items-center gap-2 rounded-lg px-3 py-2 text-left transition-colors hover:bg-black/[0.04] dark:hover:bg-white/[0.04] disabled:cursor-not-allowed disabled:opacity-50"
             >
               <span className="material-symbols-outlined text-text-muted text-[18px]">lan</span>
               <span className="truncate text-sm text-text-main">{pool.name}</span>
@@ -1262,9 +1364,10 @@ export default function ProviderDetailPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ model: `${providerStorageAlias}/${modelId}` }),
       });
-      const data = await res.json();
-      setModelTestResults((prev) => ({ ...prev, [modelId]: data.ok ? "ok" : "error" }));
-      setModelsTestError(data.ok ? "" : (data.error || "Model not reachable"));
+      const data = await res.json().catch(() => ({}));
+      const ok = res.ok && !!data.ok;
+      setModelTestResults((prev) => ({ ...prev, [modelId]: ok ? "ok" : "error" }));
+      setModelsTestError(ok ? "" : (data.error || "Model not reachable"));
     } catch {
       setModelTestResults((prev) => ({ ...prev, [modelId]: "error" }));
       setModelsTestError("Network error");
@@ -1345,14 +1448,14 @@ export default function ProviderDetailPage() {
                 onChange={(e) => setModelSearch(e.target.value)}
                 placeholder="Filter models..."
                 aria-label="Filter available models"
-                className="h-8 w-full rounded-lg border border-border bg-surface pl-8 pr-7 text-xs text-text-main placeholder:text-text-muted/70 focus:border-primary focus:outline-none"
+                className="h-11 sm:h-8 w-full rounded-lg border border-border bg-surface pl-8 pr-11 sm:pr-7 text-base sm:text-xs text-text-main placeholder:text-text-muted/70 focus:border-primary focus:outline-none"
               />
               {modelSearch && (
                 <button
                   type="button"
                   onClick={() => setModelSearch("")}
                   aria-label="Clear model filter"
-                  className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded p-0.5 text-text-muted hover:text-text-main"
+                  className="absolute right-0 sm:right-1.5 top-1/2 -translate-y-1/2 flex min-h-[44px] min-w-[44px] sm:min-h-0 sm:min-w-0 items-center justify-center rounded p-0.5 text-text-muted hover:text-text-main"
                 >
                   <span className="material-symbols-outlined text-[14px]">close</span>
                 </button>
@@ -1369,7 +1472,7 @@ export default function ProviderDetailPage() {
                   key={cap.id}
                   type="button"
                   onClick={() => setModelCapFilter(cap.id)}
-                  className={`inline-flex h-7 items-center gap-1 rounded-md border px-2 text-[11px] font-medium transition-colors ${
+                  className={`inline-flex min-h-[44px] sm:min-h-0 sm:h-7 items-center gap-1 rounded-md border px-2.5 sm:px-2 text-[11px] font-medium transition-colors ${
                     modelCapFilter === cap.id
                       ? "border-primary/40 bg-primary/12 text-primary"
                       : "border-border bg-surface text-text-muted hover:text-text-main"
@@ -1462,8 +1565,9 @@ export default function ProviderDetailPage() {
 
         {/* Add model button — inline, same style as model chips */}
         <button
+          type="button"
           onClick={() => setShowAddCustomModel(true)}
-          className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-dashed border-primary/40 px-3 py-2 text-xs text-primary transition-colors hover:border-primary hover:bg-primary/5 sm:w-auto"
+          className="flex min-h-[44px] sm:min-h-0 w-full items-center justify-center gap-1.5 rounded-lg border border-dashed border-primary/40 px-3 py-2 text-xs text-primary transition-colors hover:border-primary hover:bg-primary/5 sm:w-auto"
         >
           <span className="material-symbols-outlined text-sm">add</span>
           Add Model
@@ -1472,9 +1576,10 @@ export default function ProviderDetailPage() {
         {/* Import Qoder models button — only show for qoder/qoder-cn provider */}
         {(providerId === "qoder" || providerId === "qoder-cn") && connections.some((conn) => conn.isActive !== false) && (
           <button
+            type="button"
             onClick={handleImportQoderModels}
             disabled={importingQoderModels}
-            className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-dashed border-blue-500/40 px-3 py-2 text-xs text-blue-600 dark:text-blue-400 transition-colors hover:border-blue-500 hover:bg-blue-500/5 sm:w-auto disabled:opacity-50 disabled:cursor-not-allowed"
+            className="flex min-h-[44px] sm:min-h-0 w-full items-center justify-center gap-1.5 rounded-lg border border-dashed border-blue-500/40 px-3 py-2 text-xs text-blue-600 dark:text-blue-400 transition-colors hover:border-blue-500 hover:bg-blue-500/5 sm:w-auto disabled:opacity-50 disabled:cursor-not-allowed"
           >
             <span className="material-symbols-outlined text-sm" style={importingQoderModels ? { animation: "spin 1s linear infinite" } : undefined}>
               {importingQoderModels ? "progress_activity" : "download"}
@@ -1486,9 +1591,10 @@ export default function ProviderDetailPage() {
         {/* Import Cline /models catalog button — only show for cline and clinepass providers */}
         {(providerId === "cline" || providerId === "clinepass") && connections.some((conn) => conn.isActive !== false) && (
           <button
+            type="button"
             onClick={handleImportClineModels}
             disabled={importingClineModels}
-            className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-dashed border-blue-500/40 px-3 py-2 text-xs text-blue-600 dark:text-blue-400 transition-colors hover:border-blue-500 hover:bg-blue-500/5 sm:w-auto disabled:opacity-50 disabled:cursor-not-allowed"
+            className="flex min-h-[44px] sm:min-h-0 w-full items-center justify-center gap-1.5 rounded-lg border border-dashed border-blue-500/40 px-3 py-2 text-xs text-blue-600 dark:text-blue-400 transition-colors hover:border-blue-500 hover:bg-blue-500/5 sm:w-auto disabled:opacity-50 disabled:cursor-not-allowed"
           >
             <span className="material-symbols-outlined text-sm" style={importingClineModels ? { animation: "spin 1s linear infinite" } : undefined}>
               {importingClineModels ? "progress_activity" : "download"}
@@ -1514,11 +1620,12 @@ export default function ProviderDetailPage() {
               <div className="flex flex-wrap gap-2">
                 {notAdded.map((m) => (
                   <button
+                    type="button"
                     key={m.id}
                     onClick={async () => {
                       await handleAddCustomModel(m.id, "llm", providerStorageAlias);
                     }}
-                    className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-black/10 dark:border-white/10 text-xs text-text-muted hover:text-primary hover:border-primary/40 hover:bg-primary/5 transition-colors"
+                    className="flex min-h-[44px] sm:min-h-0 items-center gap-1 px-2.5 py-1.5 rounded-lg border border-black/10 dark:border-white/10 text-xs text-text-muted hover:text-primary hover:border-primary/40 hover:bg-primary/5 transition-colors"
                     title={`${m.name} · ${(m.contextLength / 1000).toFixed(0)}k ctx`}
                   >
                     <span className="material-symbols-outlined text-[13px]">add</span>
@@ -1537,9 +1644,10 @@ export default function ProviderDetailPage() {
             <div className="flex flex-wrap gap-2">
               {disabledDisplayModels.map((m) => (
                 <button
+                  type="button"
                   key={m.id}
                   onClick={() => handleEnableModel(m.id)}
-                  className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-dashed border-black/10 dark:border-white/10 text-xs text-text-muted hover:text-primary hover:border-primary/40 hover:bg-primary/5 transition-colors"
+                  className="flex min-h-[44px] sm:min-h-0 items-center gap-1 px-2.5 py-1.5 rounded-lg border border-dashed border-black/10 dark:border-white/10 text-xs text-text-muted hover:text-primary hover:border-primary/40 hover:bg-primary/5 transition-colors"
                   title="Restore model"
                 >
                   <span className="material-symbols-outlined text-[13px]">add</span>
@@ -1564,6 +1672,26 @@ export default function ProviderDetailPage() {
 }
 
   if (!providerInfo) {
+    if (loadError) {
+      return (
+        <div role="alert" className="flex flex-col items-center gap-3 py-16 text-center">
+          <span aria-hidden="true" className="material-symbols-outlined text-[36px] text-red-500">error</span>
+          <p className="text-sm font-medium text-text-main">{loadError}</p>
+          <Button
+            size="sm"
+            variant="secondary"
+            icon="refresh"
+            onClick={() => {
+              setLoading(true);
+              setLoadError(null);
+              fetchConnections();
+            }}
+          >
+            Retry
+          </Button>
+        </div>
+      );
+    }
     return (
       <div className="text-center py-20">
         <p className="text-text-muted">Provider not found</p>
@@ -1587,6 +1715,25 @@ export default function ProviderDetailPage() {
 
   return (
     <div className="flex min-w-0 flex-col gap-6 px-1 sm:gap-8 sm:px-0">
+      {loadError && (
+        <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-[12px] border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-600 dark:text-red-400">
+          <div className="flex items-center gap-2 min-w-0">
+            <span aria-hidden="true" className="material-symbols-outlined text-[18px] shrink-0">error</span>
+            <span>{loadError}</span>
+          </div>
+          <Button
+            size="xs"
+            variant="secondary"
+            icon="refresh"
+            onClick={() => {
+              setLoadError(null);
+              fetchConnections();
+            }}
+          >
+            Retry
+          </Button>
+        </div>
+      )}
       {/* Header */}
       <div className="min-w-0">
         <Link
@@ -1712,10 +1859,15 @@ export default function ProviderDetailPage() {
                       try {
                         const res = await fetch(`/api/provider-nodes/${providerId}`, { method: "DELETE" });
                         if (res.ok) {
+                          notify.success("Provider node deleted");
                           router.push("/dashboard/providers");
+                        } else {
+                          const data = await res.json().catch(() => ({}));
+                          notify.error(data.error || "Failed to delete provider node");
                         }
                       } catch (error) {
                         console.log("Error deleting provider node:", error);
+                        notify.error("Failed to delete provider node");
                       }
                     }
                   });
@@ -1794,10 +1946,11 @@ export default function ProviderDetailPage() {
                     <input
                       type="number"
                       min={1}
+                      aria-label="Sticky round-robin limit"
                       value={providerStickyLimit}
                       onChange={(e) => handleStickyLimitChange(e.target.value)}
                       placeholder="1"
-                      className="w-14 px-2 py-1 text-xs border border-border rounded-md bg-background focus:outline-none focus:border-primary"
+                      className="w-14 px-2 py-1 text-base sm:text-xs border border-border rounded-md bg-background focus:outline-none focus:border-primary"
                     />
                   </div>
                 )}
@@ -1889,6 +2042,7 @@ export default function ProviderDetailPage() {
                       type="checkbox"
                       checked={allSelected}
                       onChange={toggleSelectAllConnections}
+                      aria-label="Select all connections"
                       className="h-3.5 w-3.5 rounded border-gray-300 text-primary focus:ring-primary"
                     />
                     Select All
@@ -1992,7 +2146,8 @@ export default function ProviderDetailPage() {
                 value={thinkingMode}
                 onChange={(e) => handleThinkingModeChange(e.target.value)}
                 title="Appends (level) suffix to copied model names"
-                className="rounded-md border border-border bg-background px-2 py-1 text-xs focus:border-primary focus:outline-none"
+                aria-label="Thinking level"
+                className="min-h-[44px] sm:min-h-0 rounded-md border border-border bg-background px-2 py-1 text-base sm:text-xs focus:border-primary focus:outline-none"
               >
                 {providerThinkingLevels.map((opt) => (
                   <option key={opt} value={opt}>{`Thinking: ${opt.charAt(0).toUpperCase() + opt.slice(1)}`}</option>

@@ -19,7 +19,7 @@ export default function CustomConfigCard({ providerId }) {
   useEffect(() => {
     let cancelled = false;
     fetch(`/api/providers/${providerId}/overrides`, { cache: "no-store" })
-      .then((r) => (r.ok ? r.json() : null))
+      .then((r) => (r.ok ? r.json().catch(() => null) : null))
       .then((data) => {
         if (cancelled || !data) return;
         // Effective set = registry built-ins with user overrides layered on top
@@ -73,6 +73,9 @@ export default function CustomConfigCard({ providerId }) {
       }
       setHasOverride(Object.keys(headers).length > 0);
       notify.success("Custom headers saved");
+    } catch (error) {
+      console.log("Error saving custom headers:", error);
+      notify.error("Failed to save custom headers");
     } finally {
       setSaving(false);
     }
@@ -115,24 +118,27 @@ export default function CustomConfigCard({ providerId }) {
                     value={row.name}
                     onChange={(e) => setRow(i, "name", e.target.value)}
                     placeholder="Header-Name"
+                    aria-label={`Header name ${i + 1}`}
                     spellCheck={false}
-                    className="w-44 rounded-md border border-border bg-background px-2 py-1.5 text-sm focus:border-primary focus:outline-none"
+                    className="w-44 rounded-md border border-border bg-background px-2 py-1.5 text-base sm:text-sm focus:border-primary focus:outline-none"
                   />
                   <input
                     value={row.value}
                     onChange={(e) => setRow(i, "value", e.target.value)}
                     placeholder="Value"
+                    aria-label={`Header value ${i + 1}`}
                     spellCheck={false}
                     title={overridden ? "Overridden" : row.name.trim() in builtin ? "Registry default" : ""}
-                    className={`min-w-0 flex-1 rounded-md border bg-background px-2 py-1.5 text-sm focus:border-primary focus:outline-none ${
+                    className={`min-w-0 flex-1 rounded-md border bg-background px-2 py-1.5 text-base sm:text-sm focus:border-primary focus:outline-none ${
                       overridden ? "border-amber-400/60" : "border-border"
                     }`}
                   />
                   <button
                     type="button"
                     title="Remove header"
+                    aria-label="Remove header"
                     onClick={() => setRows((prev) => (prev.length > 1 ? prev.filter((_, idx) => idx !== i) : [{ name: "", value: "" }]))}
-                    className="shrink-0 text-text-muted hover:text-red-500"
+                    className="flex min-h-[44px] min-w-[44px] sm:min-h-0 sm:min-w-0 items-center justify-center shrink-0 text-text-muted hover:text-red-500"
                   >
                     <span className="material-symbols-outlined text-[18px]">delete</span>
                   </button>
@@ -145,7 +151,7 @@ export default function CustomConfigCard({ providerId }) {
             <button
               type="button"
               onClick={() => setRows((prev) => [...prev, { name: "", value: "" }])}
-              className="flex items-center gap-1 text-xs text-primary hover:underline"
+              className="flex min-h-[44px] sm:min-h-0 items-center gap-1 text-xs text-primary hover:underline"
             >
               <span className="material-symbols-outlined text-[16px]">add</span>
               Add header
@@ -155,7 +161,7 @@ export default function CustomConfigCard({ providerId }) {
                 type="button"
                 disabled={saving}
                 onClick={resetToBuiltin}
-                className="rounded-md border border-border px-3 py-1.5 text-xs hover:bg-black/[0.03] dark:hover:bg-white/[0.03] disabled:opacity-50"
+                className="min-h-[44px] sm:min-h-0 rounded-md border border-border px-3 py-1.5 text-xs hover:bg-black/[0.03] dark:hover:bg-white/[0.03] disabled:opacity-50"
               >
                 Reset
               </button>
@@ -163,7 +169,7 @@ export default function CustomConfigCard({ providerId }) {
                 type="button"
                 disabled={saving}
                 onClick={save}
-                className="rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-white hover:opacity-90 disabled:opacity-50"
+                className="min-h-[44px] sm:min-h-0 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-white hover:opacity-90 disabled:opacity-50"
               >
                 {saving ? "Saving..." : "Save"}
               </button>

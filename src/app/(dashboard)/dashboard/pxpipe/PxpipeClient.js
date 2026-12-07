@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import {
   AreaChart,
   Area,
@@ -10,7 +10,7 @@ import {
   Tooltip,
   ResponsiveContainer,
 } from "recharts";
-import { Card, Button, SegmentedControl } from "@/shared/components";
+import { Card, Button, SegmentedControl, CardSkeleton } from "@/shared/components";
 
 const fmtTokens = (n) => {
   if (n >= 1000000) return `${(n / 1000000).toFixed(2)}M`;
@@ -65,14 +65,21 @@ export default function PxpipeClient() {
   const [logs, setLogs] = useState(null);
   const [windowId, setWindowId] = useState("last7d");
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const abortRef = useRef(null);
 
   const loadAll = useCallback(async () => {
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    setError("");
+
     try {
       const [statusRes, statsRes, logsRes, healthRes] = await Promise.all([
-        fetch("/api/pxpipe/status", { headers: { "Cache-Control": "no-store" } }),
-        fetch("/api/pxpipe/stats"),
-        fetch("/api/pxpipe/logs?limit=50"),
-        fetch("/api/pxpipe/health", { method: "POST" }),
+        fetch("/api/pxpipe/status", { headers: { "Cache-Control": "no-store" }, signal: controller.signal }),
+        fetch("/api/pxpipe/stats", { signal: controller.signal }),
+        fetch("/api/pxpipe/logs?limit=50", { signal: controller.signal }),
+        fetch("/api/pxpipe/health", { method: "POST", signal: controller.signal }),
       ]);
       const [statusData, statsData, logsData, healthData] = await Promise.all([
         statusRes.json().catch(() => null),
@@ -80,14 +87,19 @@ export default function PxpipeClient() {
         logsRes.json().catch(() => null),
         healthRes.json().catch(() => null),
       ]);
+      if (controller.signal.aborted) return;
+      if (!statusRes.ok || !statsRes.ok) {
+        throw new Error(statusData?.error || statsData?.error || "Failed to load PXPIPE metrics");
+      }
       setStatus(statusData);
       setStats(statsData);
       setLogs(logsData);
       setHealth(healthData);
-    } catch {
-      /* sections render placeholders */
+    } catch (err) {
+      if (err?.name === "AbortError" || controller.signal.aborted) return;
+      setError(err?.message || "Failed to load PXPIPE metrics");
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted) setLoading(false);
     }
   }, []);
 
@@ -97,13 +109,42 @@ export default function PxpipeClient() {
   }, [loadAll]);
 
   useEffect(() => {
-    let active = true;
-    (async () => {
-      if (!active) return;
-      await loadAll();
-    })();
-    return () => { active = false; };
-  }, [loadAll]);
+    const controller = new AbortController();
+    Promise.all([
+      fetch("/api/pxpipe/status", { headers: { "Cache-Control": "no-store" }, signal: controller.signal }),
+      fetch("/api/pxpipe/stats", { signal: controller.signal }),
+      fetch("/api/pxpipe/logs?limit=50", { signal: controller.signal }),
+      fetch("/api/pxpipe/health", { method: "POST", signal: controller.signal }),
+    ])
+      .then(async ([statusRes, statsRes, logsRes, healthRes]) => {
+        const [statusData, statsData, logsData, healthData] = await Promise.all([
+          statusRes.json().catch(() => null),
+          statsRes.json().catch(() => null),
+          logsRes.json().catch(() => null),
+          healthRes.json().catch(() => null),
+        ]);
+        if (controller.signal.aborted) return;
+        if (!statusRes.ok || !statsRes.ok) {
+          throw new Error(statusData?.error || statsData?.error || "Failed to load PXPIPE metrics");
+        }
+        setError("");
+        setStatus(statusData);
+        setStats(statsData);
+        setLogs(logsData);
+        setHealth(healthData);
+      })
+      .catch((err) => {
+        if (err?.name === "AbortError" || controller.signal.aborted) return;
+        setError(err?.message || "Failed to load PXPIPE metrics");
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false);
+      });
+    return () => {
+      controller.abort();
+      abortRef.current?.abort();
+    };
+  }, []);
 
   const w = stats?.windows?.[windowId];
   const statusLabel = !status
@@ -132,6 +173,23 @@ export default function PxpipeClient() {
           </Button>
         </div>
       </div>
+
+      {error && (
+        <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-2.5 text-xs text-red-600 dark:text-red-400">
+          <span>{error}</span>
+          <Button size="xs" variant="secondary" icon="refresh" onClick={refresh}>
+            Retry
+          </Button>
+        </div>
+      )}
+
+      {loading && !status && !stats ? (
+        <div className="flex flex-col gap-4">
+          <CardSkeleton />
+          <CardSkeleton />
+        </div>
+      ) : (
+        <>
 
       <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
         <SummaryCard
@@ -286,6 +344,8 @@ export default function PxpipeClient() {
           <p className="text-sm text-text-muted">No install log yet.</p>
         )}
       </Card>
+        </>
+      )}
     </div>
   );
 }

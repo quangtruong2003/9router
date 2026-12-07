@@ -3,7 +3,7 @@
 import { useParams, notFound, useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { Card, Button, Input, Toggle, ModelSelectModal } from "@/shared/components";
+import { Card, Button, Input, Toggle, ModelSelectModal, ConfirmModal } from "@/shared/components";
 import ProviderIcon from "@/shared/components/ProviderIcon";
 import { AI_PROVIDERS, MEDIA_PROVIDER_KINDS } from "@/shared/constants/providers";
 import useSettingsStore from "@/store/settingsStore";
@@ -83,7 +83,7 @@ async function runComboTestRequest({ kind, name, apiKey }) {
     const blob = await res.blob();
     return { error: "", result: { audioUrl: URL.createObjectURL(blob), latencyMs } };
   }
-  const data = await res.json();
+  const data = await res.json().catch(() => ({}));
   const first = data?.data?.[0];
   const imageUrl = first?.b64_json
     ? `data:image/png;base64,${first.b64_json}`
@@ -91,30 +91,42 @@ async function runComboTestRequest({ kind, name, apiKey }) {
   return { error: "", result: { json: JSON.stringify(maskB64(data), null, 2), imageUrl, latencyMs } };
 }
 
-async function loadComboDetailData(id) {
+async function loadComboDetailData(id, signal) {
   const [comboRes, settingsData, logsRes, keysRes, connsRes, aliasesRes] = await Promise.all([
-    fetch(`/api/combos/${id}`, { cache: "no-store" }),
+    fetch(`/api/combos/${id}`, { cache: "no-store", signal }),
     useSettingsStore.getState().fetchSettings().then((d) => d || {}),
-    fetch("/api/usage/logs", { cache: "no-store" }),
-    fetch("/api/keys", { cache: "no-store" }),
-    fetch("/api/providers", { cache: "no-store" }),
-    fetch("/api/models/alias", { cache: "no-store" }),
+    fetch("/api/usage/logs", { cache: "no-store", signal }),
+    fetch("/api/keys", { cache: "no-store", signal }),
+    fetch("/api/providers", { cache: "no-store", signal }),
+    fetch("/api/models/alias", { cache: "no-store", signal }),
   ]);
-  const aliases = aliasesRes.ok ? ((await aliasesRes.json()).aliases || {}) : null;
+  const aliases = aliasesRes.ok ? (((await aliasesRes.json().catch(() => ({}))).aliases) || {}) : null;
   const apiKey = keysRes.ok
-    ? (((await keysRes.json()).keys || []).find((x) => x.isActive !== false)?.key || "")
+    ? ((((await keysRes.json().catch(() => ({}))).keys) || []).find((x) => x.isActive !== false)?.key || "")
     : null;
   const connections = connsRes.ok
-    ? (((await connsRes.json()).connections || []).filter((x) => x.isActive !== false))
+    ? ((((await connsRes.json().catch(() => ({}))).connections) || []).filter((x) => x.isActive !== false))
     : null;
   if (!comboRes.ok) {
-    return { aliases, apiKey, connections, combo: null, roundRobin: false, logs: [] };
+    return {
+      aliases,
+      apiKey,
+      connections,
+      combo: null,
+      notFound: comboRes.status === 404,
+      error: comboRes.status === 404 ? null : "Failed to load combo details",
+      roundRobin: false,
+      logs: [],
+    };
   }
-  const combo = await comboRes.json();
+  const combo = await comboRes.json().catch(() => null);
+  if (!combo) {
+    return { aliases, apiKey, connections, combo: null, notFound: false, error: "Invalid combo response", roundRobin: false, logs: [] };
+  }
   const roundRobin = settingsData.comboStrategies?.[combo.name]?.fallbackStrategy === "round-robin";
-  const allLogs = logsRes.ok ? await logsRes.json() : [];
-  const logs = allLogs.filter((l) => typeof l === "string" && l.includes(combo.name)).slice(0, 50);
-  return { aliases, apiKey, connections, combo, roundRobin, logs };
+  const allLogs = logsRes.ok ? (await logsRes.json().catch(() => [])) : [];
+  const logs = Array.isArray(allLogs) ? allLogs.filter((l) => typeof l === "string" && l.includes(combo.name)).slice(0, 50) : [];
+  return { aliases, apiKey, connections, combo, notFound: false, error: null, roundRobin, logs };
 }
 
 export default function ComboDetailPage() {
@@ -122,6 +134,10 @@ export default function ComboDetailPage() {
   const router = useRouter();
   const [combo, setCombo] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState(null);
+  const [isNotFound, setIsNotFound] = useState(false);
+  const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const [name, setName] = useState("");
   const [nameError, setNameError] = useState("");
   const [providers, setProviders] = useState([]);
@@ -140,6 +156,8 @@ export default function ComboDetailPage() {
     if (data.aliases !== null) setModelAliases(data.aliases);
     if (data.apiKey !== null) setApiKey(data.apiKey);
     if (data.connections !== null) setConnections(data.connections);
+    setIsNotFound(!!data.notFound);
+    setLoadError(data.error || null);
     if (!data.combo) {
       setCombo(null);
       return;
@@ -151,25 +169,34 @@ export default function ComboDetailPage() {
     setLogs(data.logs);
   }, []);
 
-  const fetchAll = useCallback(async () => {
+  const fetchAll = useCallback(async ({ signal } = {}) => {
     try {
-      const data = await loadComboDetailData(id);
-      applyLoadedData(data);
-    } catch { /* noop */ }
-    setLoading(false);
+      const data = await loadComboDetailData(id, signal);
+      if (!signal?.aborted) applyLoadedData(data);
+    } catch (error) {
+      if (error?.name !== "AbortError") {
+        setLoadError("Failed to load combo details. Please try again.");
+      }
+    } finally {
+      if (!signal?.aborted) setLoading(false);
+    }
   }, [id, applyLoadedData]);
 
   useEffect(() => {
-    let cancelled = false;
-    loadComboDetailData(id)
+    const controller = new AbortController();
+    loadComboDetailData(id, controller.signal)
       .then((data) => {
-        if (!cancelled) applyLoadedData(data);
+        if (!controller.signal.aborted) applyLoadedData(data);
       })
-      .catch(() => { /* noop */ })
+      .catch((error) => {
+        if (error?.name !== "AbortError" && !controller.signal.aborted) {
+          setLoadError("Failed to load combo details. Please try again.");
+        }
+      })
       .finally(() => {
-        if (!cancelled) setLoading(false);
+        if (!controller.signal.aborted) setLoading(false);
       });
-    return () => { cancelled = true; };
+    return () => { controller.abort(); };
   }, [id, applyLoadedData]);
 
   useEffect(() => () => {
@@ -187,13 +214,22 @@ export default function ComboDetailPage() {
   };
 
   const saveCombo = async (patch) => {
-    const res = await fetch(`/api/combos/${id}`, {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(patch),
-    });
-    if (!res.ok) { const err = await res.json(); notify.error(err.error || "Failed to save"); return false; }
-    return true;
+    try {
+      const res = await fetch(`/api/combos/${id}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(patch),
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        notify.error(err.error || "Failed to save");
+        return false;
+      }
+      return true;
+    } catch {
+      notify.error("Failed to save");
+      return false;
+    }
   };
 
   const handleSaveName = async () => {
@@ -206,47 +242,74 @@ export default function ComboDetailPage() {
   const handleAddModel = async (model) => {
     const value = model?.value || model;
     if (!value || providers.includes(value)) return;
+    const prev = providers;
     const next = [...providers, value];
     setProviders(next);
-    await saveCombo({ models: next });
+    if (!(await saveCombo({ models: next }))) setProviders(prev);
   };
 
   const handleDeselectModel = async (model) => {
     const value = model?.value || model;
     if (!value || !providers.includes(value)) return;
+    const prev = providers;
     const next = providers.filter((p) => p !== value);
     setProviders(next);
-    await saveCombo({ models: next });
+    if (!(await saveCombo({ models: next }))) setProviders(prev);
   };
 
   const handleRemoveProvider = async (idx) => {
+    const prev = providers;
     const next = providers.filter((_, i) => i !== idx);
     setProviders(next);
-    await saveCombo({ models: next });
+    if (!(await saveCombo({ models: next }))) setProviders(prev);
   };
 
   const handleMove = async (idx, dir) => {
+    const prev = providers;
     const next = [...providers];
     const swap = idx + dir;
     if (swap < 0 || swap >= next.length) return;
     [next[idx], next[swap]] = [next[swap], next[idx]];
     setProviders(next);
-    await saveCombo({ models: next });
+    if (!(await saveCombo({ models: next }))) setProviders(prev);
   };
 
   const handleToggleRoundRobin = async (enabled) => {
+    const prev = roundRobin;
     setRoundRobin(enabled);
-    const s = (await useSettingsStore.getState().fetchSettings({ force: true })) || {};
-    const updated = { ...(s.comboStrategies || {}) };
-    if (enabled) updated[combo.name] = { fallbackStrategy: "round-robin" };
-    else delete updated[combo.name];
-    await useSettingsStore.getState().patchSettings({ comboStrategies: updated });
+    try {
+      const s = (await useSettingsStore.getState().fetchSettings({ force: true })) || {};
+      const updated = { ...(s.comboStrategies || {}) };
+      if (enabled) updated[combo.name] = { fallbackStrategy: "round-robin" };
+      else delete updated[combo.name];
+      const saved = await useSettingsStore.getState().patchSettings({ comboStrategies: updated });
+      if (!saved) {
+        setRoundRobin(prev);
+        notify.error("Failed to update round-robin setting");
+      }
+    } catch {
+      setRoundRobin(prev);
+      notify.error("Failed to update round-robin setting");
+    }
   };
 
   const handleDelete = async () => {
-    if (!confirm(`Delete combo "${combo.name}"?`)) return;
-    const res = await fetch(`/api/combos/${id}`, { method: "DELETE" });
-    if (res.ok) router.push(getListingHref(combo.kind));
+    setDeleting(true);
+    try {
+      const res = await fetch(`/api/combos/${id}`, { method: "DELETE" });
+      if (res.ok) {
+        setShowDeleteConfirm(false);
+        notify.success(`Deleted combo "${combo.name}"`);
+        router.push(getListingHref(combo.kind));
+      } else {
+        const err = await res.json().catch(() => ({}));
+        notify.error(err.error || "Failed to delete combo");
+      }
+    } catch {
+      notify.error("Failed to delete combo");
+    } finally {
+      setDeleting(false);
+    }
   };
 
   const handleTest = async () => {
@@ -268,7 +331,29 @@ export default function ComboDetailPage() {
   };
 
   if (loading) return <div className="text-text-muted text-sm">Loading...</div>;
-  if (!combo) return notFound();
+  if (isNotFound) return notFound();
+  if (loadError || !combo) {
+    return (
+      <Card>
+        <div role="alert" className="flex flex-col items-center gap-3 py-8 text-center">
+          <span aria-hidden="true" className="material-symbols-outlined text-[32px] text-red-500">error</span>
+          <p className="text-sm font-medium text-text-main">{loadError || "Failed to load combo details"}</p>
+          <Button
+            size="sm"
+            variant="secondary"
+            icon="refresh"
+            onClick={() => {
+              setLoading(true);
+              setLoadError(null);
+              fetchAll();
+            }}
+          >
+            Retry
+          </Button>
+        </div>
+      </Card>
+    );
+  }
 
   const kindLabel = KIND_LABELS[combo.kind] || MEDIA_PROVIDER_KINDS.find((k) => k.id === combo.kind)?.label || "Combo";
   const examplePath = EXAMPLE_PATHS[combo.kind];
@@ -294,7 +379,7 @@ export default function ComboDetailPage() {
             <code className="text-lg font-semibold font-mono">{combo.name}</code>
           </div>
         </div>
-        <Button variant="outline" icon="delete" onClick={handleDelete} className="text-red-500 border-red-200 hover:bg-red-50">
+        <Button variant="outline" icon="delete" onClick={() => setShowDeleteConfirm(true)} className="text-red-500 border-red-200 hover:bg-red-50">
           Delete
         </Button>
       </div>
@@ -351,13 +436,33 @@ export default function ComboDetailPage() {
                     {model && <code className="text-[10px] text-text-muted font-mono truncate block">{model}</code>}
                   </div>
                   <div className="flex items-center gap-0.5">
-                    <button onClick={() => handleMove(idx, -1)} disabled={idx === 0} className={`p-1 rounded ${idx === 0 ? "text-text-muted/20" : "text-text-muted hover:text-primary hover:bg-black/5"}`} title="Move up">
+                    <button
+                      type="button"
+                      onClick={() => handleMove(idx, -1)}
+                      disabled={idx === 0}
+                      aria-label="Move provider up"
+                      className={`flex items-center justify-center min-h-[44px] min-w-[44px] sm:min-h-0 sm:min-w-0 p-1 rounded ${idx === 0 ? "text-text-muted/20" : "text-text-muted hover:text-primary hover:bg-black/5"}`}
+                      title="Move up"
+                    >
                       <span className="material-symbols-outlined text-[16px]">arrow_upward</span>
                     </button>
-                    <button onClick={() => handleMove(idx, 1)} disabled={idx === providers.length - 1} className={`p-1 rounded ${idx === providers.length - 1 ? "text-text-muted/20" : "text-text-muted hover:text-primary hover:bg-black/5"}`} title="Move down">
+                    <button
+                      type="button"
+                      onClick={() => handleMove(idx, 1)}
+                      disabled={idx === providers.length - 1}
+                      aria-label="Move provider down"
+                      className={`flex items-center justify-center min-h-[44px] min-w-[44px] sm:min-h-0 sm:min-w-0 p-1 rounded ${idx === providers.length - 1 ? "text-text-muted/20" : "text-text-muted hover:text-primary hover:bg-black/5"}`}
+                      title="Move down"
+                    >
                       <span className="material-symbols-outlined text-[16px]">arrow_downward</span>
                     </button>
-                    <button onClick={() => handleRemoveProvider(idx)} className="p-1 rounded text-text-muted hover:text-red-500 hover:bg-red-500/10" title="Remove">
+                    <button
+                      type="button"
+                      onClick={() => handleRemoveProvider(idx)}
+                      aria-label="Remove provider"
+                      className="flex items-center justify-center min-h-[44px] min-w-[44px] sm:min-h-0 sm:min-w-0 p-1 rounded text-text-muted hover:text-red-500 hover:bg-red-500/10"
+                      title="Remove"
+                    >
                       <span className="material-symbols-outlined text-[16px]">close</span>
                     </button>
                   </div>
@@ -446,6 +551,17 @@ export default function ComboDetailPage() {
           closeOnSelect={false}
         />
       )}
+
+      <ConfirmModal
+        isOpen={showDeleteConfirm}
+        onClose={() => !deleting && setShowDeleteConfirm(false)}
+        onConfirm={handleDelete}
+        title="Delete Combo"
+        message={`Delete combo "${combo.name}"?`}
+        confirmText="Delete"
+        variant="danger"
+        loading={deleting}
+      />
     </div>
   );
 }

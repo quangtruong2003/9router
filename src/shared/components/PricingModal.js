@@ -19,6 +19,8 @@ export default function PricingModal({ isOpen, onClose, onSave, initialSearch = 
   const [rawInputs, setRawInputs] = useState({});
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [resetting, setResetting] = useState(false);
+  const [actionError, setActionError] = useState("");
   const [search, setSearch] = useState(initialSearch);
   const [confirmResetOpen, setConfirmResetOpen] = useState(false);
   const [prevOpen, setPrevOpen] = useState(isOpen);
@@ -26,28 +28,40 @@ export default function PricingModal({ isOpen, onClose, onSave, initialSearch = 
   if (isOpen !== prevOpen) {
     setPrevOpen(isOpen);
     if (isOpen) {
+      setLoading(true);
       setSearch(initialSearch || "");
       setRawInputs({});
+      setActionError("");
     }
   }
 
   useEffect(() => {
     if (!isOpen) return;
-    let cancelled = false;
+    const controller = new AbortController();
     (async () => {
       try {
-        const response = await fetch("/api/pricing", { cache: "no-store" });
-        const data = response.ok ? await response.json() : getDefaultPricing();
-        if (!cancelled) setPricingData(data || getDefaultPricing());
+        const response = await fetch("/api/pricing", {
+          cache: "no-store",
+          signal: controller.signal,
+        });
+        const data = response.ok ? await response.json().catch(() => null) : null;
+        if (!controller.signal.aborted) {
+          if (!response.ok) {
+            setActionError("Failed to load saved pricing; showing built-in defaults.");
+          }
+          setPricingData(data || getDefaultPricing());
+        }
       } catch (error) {
+        if (error?.name === "AbortError" || controller.signal.aborted) return;
         console.error("Failed to load pricing:", error);
-        if (!cancelled) setPricingData(getDefaultPricing());
+        setActionError("Failed to load saved pricing; showing built-in defaults.");
+        setPricingData(getDefaultPricing());
       } finally {
-        if (!cancelled) setLoading(false);
+        if (!controller.signal.aborted) setLoading(false);
       }
     })();
     return () => {
-      cancelled = true;
+      controller.abort();
     };
   }, [isOpen]);
 
@@ -120,6 +134,7 @@ export default function PricingModal({ isOpen, onClose, onSave, initialSearch = 
       setRawInputs({});
     }
     setSaving(true);
+    setActionError("");
     try {
       const response = await fetch("/api/pricing", {
         method: "PATCH",
@@ -133,10 +148,13 @@ export default function PricingModal({ isOpen, onClose, onSave, initialSearch = 
         onClose();
       } else {
         const error = await response.json().catch(() => ({}));
-        notify.error(error.error || "Failed to save pricing");
+        const msg = error.error || "Failed to save pricing";
+        setActionError(msg);
+        notify.error(msg);
       }
     } catch (error) {
       console.error("Failed to save pricing:", error);
+      setActionError("Failed to save pricing");
       notify.error("Failed to save pricing");
     } finally {
       setSaving(false);
@@ -144,20 +162,31 @@ export default function PricingModal({ isOpen, onClose, onSave, initialSearch = 
   };
 
   const handleResetConfirm = async () => {
-    setConfirmResetOpen(false);
+    setResetting(true);
+    setActionError("");
     try {
       const response = await fetch("/api/pricing", { method: "DELETE" });
       if (response.ok) {
-        const defaults = getDefaultPricing();
-        setPricingData(defaults);
+        const defaults = await response.json().catch(() => getDefaultPricing());
+        setPricingData(defaults || getDefaultPricing());
         setRawInputs({});
+        setConfirmResetOpen(false);
         notify.success("Pricing reset to defaults");
+        onSave?.();
       } else {
-        notify.error("Failed to reset pricing");
+        const error = await response.json().catch(() => ({}));
+        const msg = error.error || "Failed to reset pricing";
+        setActionError(msg);
+        notify.error(msg);
+        setConfirmResetOpen(false);
       }
     } catch (error) {
       console.error("Failed to reset pricing:", error);
+      setActionError("Failed to reset pricing");
       notify.error("Failed to reset pricing");
+      setConfirmResetOpen(false);
+    } finally {
+      setResetting(false);
     }
   };
 
@@ -228,6 +257,12 @@ export default function PricingModal({ isOpen, onClose, onSave, initialSearch = 
           </div>
         ) : (
           <div className="space-y-4">
+            {actionError && (
+              <div role="alert" className="flex items-start gap-2 rounded-xl border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-600 dark:text-red-400">
+                <span aria-hidden="true" className="material-symbols-outlined text-[16px] shrink-0 mt-0.5">error</span>
+                <span>{actionError}</span>
+              </div>
+            )}
             <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between rounded-xl border border-border-subtle bg-surface-2/60 p-3 text-xs sm:text-sm">
               <div className="min-w-0">
                 <p className="font-semibold text-text-main">Rates in $/1M tokens</p>
@@ -248,7 +283,7 @@ export default function PricingModal({ isOpen, onClose, onSave, initialSearch = 
                   onChange={(e) => setSearch(e.target.value)}
                   placeholder="Filter provider or model…"
                   aria-label="Filter provider or model"
-                  className="h-11 sm:h-9 w-full rounded-lg border border-border bg-surface pl-9 pr-3 text-sm text-text-main placeholder:text-text-muted/70 focus:border-primary focus:outline-none"
+                  className="h-11 sm:h-9 w-full rounded-lg border border-border bg-surface pl-9 pr-3 text-base sm:text-sm text-text-main placeholder:text-text-muted/70 focus:border-primary focus:outline-none"
                 />
               </div>
             </div>
@@ -322,12 +357,13 @@ export default function PricingModal({ isOpen, onClose, onSave, initialSearch = 
 
       <ConfirmModal
         isOpen={confirmResetOpen}
-        onClose={() => setConfirmResetOpen(false)}
+        onClose={() => !resetting && setConfirmResetOpen(false)}
         onConfirm={handleResetConfirm}
         title="Reset Pricing to Defaults"
         message="Reset all model pricing overrides back to built-in default rates? This cannot be undone."
         confirmText="Reset Defaults"
         variant="danger"
+        loading={resetting}
       />
     </>
   );

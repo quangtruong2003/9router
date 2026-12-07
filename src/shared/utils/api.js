@@ -76,10 +76,26 @@ export async function del(url, options = {}) {
  * @returns {Promise<object>}
  */
 async function handleResponse(response) {
-  const data = await response.json();
+  let data = {};
+  if (typeof response.text === "function") {
+    const raw = await response.text();
+    if (raw) {
+      try {
+        data = JSON.parse(raw);
+      } catch {
+        data = { error: raw.trim() || response.statusText || `HTTP ${response.status}` };
+      }
+    }
+  } else if (typeof response.json === "function") {
+    data = await response.json().catch(() => ({}));
+  }
 
   if (!response.ok) {
-    const error = new Error(data.error || "An error occurred");
+    const message =
+      (data && typeof data === "object" && data.error) ||
+      response.statusText ||
+      "An error occurred";
+    const error = new Error(message);
     error.status = response.status;
     error.data = data;
     throw error;

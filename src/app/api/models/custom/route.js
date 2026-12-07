@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { getCustomModels, addCustomModel, deleteCustomModel } from "@/models";
 import { CAPACITY_META, isSttTransport } from "@/shared/constants/models";
+import { apiError, isNonEmptyString, parseJsonBody } from "@/lib/apiValidation";
 
 export const dynamic = "force-dynamic";
 
@@ -50,27 +51,33 @@ const MAX_BULK_MODELS = 500;
 
 export async function POST(request) {
   try {
-    const { providerAlias, id, type, name, caps, transport, upstreamModelId, models } = await request.json();
-    if (!providerAlias) {
-      return NextResponse.json({ error: "providerAlias and id required" }, { status: 400 });
+    const parsed = await parseJsonBody(request);
+    if (!parsed.ok) return parsed.response;
+    const { providerAlias, id, type, name, caps, transport, upstreamModelId, models } = parsed.data;
+    if (!isNonEmptyString(providerAlias)) {
+      return apiError("providerAlias and id required", 400);
+    }
+    const cleanProviderAlias = providerAlias.trim();
+    if (models !== undefined && !Array.isArray(models)) {
+      return apiError("models must be an array", 400);
     }
     if (Array.isArray(models)) {
       if (models.length > MAX_BULK_MODELS) {
-        return NextResponse.json({ error: `Too many models (max ${MAX_BULK_MODELS})` }, { status: 400 });
+        return apiError(`Too many models (max ${MAX_BULK_MODELS})`, 400);
       }
       let added = 0;
       for (const entry of models) {
         const modelId = entry?.id;
-        if (!modelId) continue;
-        const entryType = entry.type || "llm";
+        if (!isNonEmptyString(modelId)) continue;
+        const entryType = isNonEmptyString(entry.type) ? entry.type.trim() : "llm";
         const cleanCaps = sanitizeCaps(entry.caps);
         const cleanTransport = sanitizeTransport(entry.transport, entryType);
         const cleanUpstreamModelId = sanitizeUpstreamModelId(entry.upstreamModelId);
         const wasAdded = await addCustomModel({
-          providerAlias,
-          id: modelId,
+          providerAlias: cleanProviderAlias,
+          id: modelId.trim(),
           type: entryType,
-          name: entry.name,
+          name: typeof entry.name === "string" ? entry.name.trim() : entry.name,
           ...(cleanCaps ? { caps: cleanCaps } : {}),
           ...(cleanTransport ? { transport: cleanTransport } : {}),
           ...(cleanUpstreamModelId ? { upstreamModelId: cleanUpstreamModelId } : {}),
@@ -79,17 +86,21 @@ export async function POST(request) {
       }
       return NextResponse.json({ success: true, added, total: models.length });
     }
-    if (!id) {
-      return NextResponse.json({ error: "providerAlias and id required" }, { status: 400 });
+    if (!isNonEmptyString(id)) {
+      return apiError("providerAlias and id required", 400);
     }
+    if (name !== undefined && name !== null && typeof name !== "string") {
+      return apiError("name must be a string", 400);
+    }
+    const cleanType = isNonEmptyString(type) ? type.trim() : "llm";
     const cleanCaps = sanitizeCaps(caps);
-    const cleanTransport = sanitizeTransport(transport, type || "llm");
+    const cleanTransport = sanitizeTransport(transport, cleanType);
     const cleanUpstreamModelId = sanitizeUpstreamModelId(upstreamModelId);
     const added = await addCustomModel({
-      providerAlias,
-      id,
-      type: type || "llm",
-      name,
+      providerAlias: cleanProviderAlias,
+      id: id.trim(),
+      type: cleanType,
+      name: typeof name === "string" ? name.trim() : name,
       ...(cleanCaps ? { caps: cleanCaps } : {}),
       ...(cleanTransport ? { transport: cleanTransport } : {}),
       ...(cleanUpstreamModelId ? { upstreamModelId: cleanUpstreamModelId } : {}),
@@ -97,7 +108,7 @@ export async function POST(request) {
     return NextResponse.json({ success: true, added });
   } catch (error) {
     console.log("Error adding custom model:", error);
-    return NextResponse.json({ error: "Failed to add custom model" }, { status: 500 });
+    return apiError("Failed to add custom model", 500);
   }
 }
 

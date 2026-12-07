@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { getModelAliases, setModelAlias, deleteModelAlias } from "@/models";
+import { apiError, isNonEmptyString, parseJsonBody } from "@/lib/apiValidation";
 
 export const dynamic = "force-dynamic";
 
@@ -17,19 +18,22 @@ export async function GET() {
 // PUT /api/models/alias - Set model alias
 export async function PUT(request) {
   try {
-    const body = await request.json();
-    const { model, alias } = body;
+    const parsed = await parseJsonBody(request);
+    if (!parsed.ok) return parsed.response;
+    const { model, alias } = parsed.data;
 
-    if (!model || !alias) {
-      return NextResponse.json({ error: "Model and alias required" }, { status: 400 });
+    if (!isNonEmptyString(model) || !isNonEmptyString(alias)) {
+      return apiError("Model and alias required", 400);
     }
 
-    await setModelAlias(alias, model);
+    const trimmedModel = model.trim();
+    const trimmedAlias = alias.trim();
+    await setModelAlias(trimmedAlias, trimmedModel);
 
-    return NextResponse.json({ success: true, model, alias });
+    return NextResponse.json({ success: true, model: trimmedModel, alias: trimmedAlias });
   } catch (error) {
     console.log("Error updating alias:", error);
-    return NextResponse.json({ error: "Failed to update alias" }, { status: 500 });
+    return apiError("Failed to update alias", 500);
   }
 }
 

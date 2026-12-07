@@ -68,8 +68,8 @@ export default function AddApiKeyModal({ isOpen, provider, providerName, isCompa
     setCliDetectError(null);
     try {
       const res = await fetch("/api/oauth/commandcode/auto-import");
-      const data = await res.json();
-      if (data.found && data.apiKey) {
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.found && data.apiKey) {
         setFormData((prev) => ({
           ...prev,
           name: prev.name || data.userName || data.keyName || "CommandCode CLI",
@@ -146,8 +146,8 @@ export default function AddApiKeyModal({ isOpen, provider, providerName, isCompa
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ provider, apiKey: formData.apiKey, providerSpecificData: buildProviderSpecificData() }),
       });
-      const data = await res.json();
-      setValidationResult(data.valid ? "success" : "failed");
+      const data = await res.json().catch(() => ({}));
+      setValidationResult(res.ok && data.valid ? "success" : "failed");
     } catch {
       setValidationResult("failed");
     } finally {
@@ -175,8 +175,8 @@ export default function AddApiKeyModal({ isOpen, provider, providerName, isCompa
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ provider, apiKey: formData.apiKey, providerSpecificData: buildProviderSpecificData() }),
         });
-        const data = await res.json();
-        isValid = !!data.valid;
+        const data = await res.json().catch(() => ({}));
+        isValid = res.ok && !!data.valid;
         setValidationResult(isValid ? "success" : "failed");
       } catch {
         setValidationResult("failed");
@@ -275,8 +275,9 @@ export default function AddApiKeyModal({ isOpen, provider, providerName, isCompa
               }
             </p>
             <textarea
-              className="w-full rounded border border-accent/30 bg-sidebar p-2 text-sm font-mono resize-y min-h-[140px] focus:outline-none focus:ring-1 focus:ring-primary"
+              className="w-full rounded border border-accent/30 bg-sidebar p-2 text-base sm:text-sm font-mono resize-y min-h-[140px] focus:outline-none focus:ring-1 focus:ring-primary"
               placeholder={bulkPlaceholder}
+              aria-label="Bulk API keys"
               value={bulkText}
               onChange={(e) => setBulkText(e.target.value)}
             />
@@ -286,10 +287,10 @@ export default function AddApiKeyModal({ isOpen, provider, providerName, isCompa
               </div>
             )}
             <div className="flex gap-2">
-              <Button onClick={handleBulkSubmit} fullWidth disabled={saving || !bulkText.trim()}>
+              <Button type="button" onClick={handleBulkSubmit} fullWidth disabled={saving || !bulkText.trim()}>
                 {saving ? "Adding..." : "Add All Keys"}
               </Button>
-              <Button onClick={onClose} variant="ghost" fullWidth>Cancel</Button>
+              <Button type="button" onClick={onClose} variant="ghost" fullWidth>Cancel</Button>
             </div>
           </div>
         )}
@@ -496,8 +497,12 @@ export default function AddApiKeyModal({ isOpen, provider, providerName, isCompa
         <Input
           label="Priority"
           type="number"
+          min={1}
           value={formData.priority}
-          onChange={(e) => setFormData({ ...formData, priority: Number.parseInt(e.target.value) || 1 })}
+          onChange={(e) => {
+            const parsed = Number.parseInt(e.target.value, 10);
+            setFormData({ ...formData, priority: Number.isFinite(parsed) && parsed >= 1 ? parsed : 1 });
+          }}
         />
 
         <Select
@@ -522,10 +527,10 @@ export default function AddApiKeyModal({ isOpen, provider, providerName, isCompa
         </p>
 
         <div className="flex gap-2">
-          <Button onClick={handleSubmit} fullWidth disabled={saving || (!isOllamaLocal && (!formData.name || !apiKeySatisfied())) || (isCompatible && !formData.defaultModel.trim()) || (isAzure && (!azureData.azureEndpoint || !azureData.deployment || !azureData.organization || (azureData.deploymentMode === "pool" && !azurePool.length))) || (isCloudflareAi && !cloudflareData.accountId)}>
+          <Button type="button" onClick={handleSubmit} fullWidth disabled={saving || (!isOllamaLocal && (!formData.name || !apiKeySatisfied())) || (isCompatible && !formData.defaultModel.trim()) || (isAzure && (!azureData.azureEndpoint || !azureData.deployment || !azureData.organization || (azureData.deploymentMode === "pool" && !azurePool.length))) || (isCloudflareAi && !cloudflareData.accountId)}>
             {saving ? "Saving..." : "Save"}
           </Button>
-          <Button onClick={onClose} variant="ghost" fullWidth>
+          <Button type="button" onClick={onClose} variant="ghost" fullWidth>
             Cancel
           </Button>
         </div>

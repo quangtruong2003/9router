@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { getRequestDetails } from "@/lib/usageDb";
+import { apiError, isIsoDateString } from "@/lib/apiValidation";
 
 /**
  * GET /api/usage/request-details
@@ -33,6 +34,14 @@ export async function GET(request) {
         { error: "PageSize must be between 1 and 100" },
         { status: 400 }
       );
+    }
+
+    if (startDate && !isIsoDateString(startDate)) {
+      return apiError("Invalid startDate format", 400);
+    }
+
+    if (endDate && !isIsoDateString(endDate)) {
+      return apiError("Invalid endDate format", 400);
     }
     
     const filter = {

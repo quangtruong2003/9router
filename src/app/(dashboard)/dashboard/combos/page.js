@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useMemo, useDeferredValue, Suspense, memo } from "react";
+import { useState, useEffect, useMemo, useDeferredValue, useCallback, Suspense, memo } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { DndContext, closestCenter, KeyboardSensor, PointerSensor, useSensor, useSensors } from "@dnd-kit/core";
@@ -98,6 +98,7 @@ function CombosPageContent() {
   const [combos, setCombos] = useState(() => initialCache?.combos || []);
   const [showStrategyGuide, setShowStrategyGuide] = useState(false);
   const [loading, setLoading] = useState(() => !initialCache);
+  const [loadError, setLoadError] = useState(null);
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [duplicateDraft, setDuplicateDraft] = useState(null);
   const [editingCombo, setEditingCombo] = useState(null);
@@ -121,9 +122,72 @@ function CombosPageContent() {
     if (qParam) setSearchQuery(qParam);
   }, [searchParams]);
 
-  useEffect(() => {
-    fetchData();
+  const syncCombosCache = useCallback((partial) => {
+    const prev = getCachedPageData("combos") || {};
+    setCachedPageData("combos", { ...prev, ...partial });
   }, []);
+
+  const fetchData = useCallback(async ({ signal } = {}) => {
+    try {
+      const [combosRes, providersRes, nodesRes, settingsData] = await Promise.all([
+        fetch("/api/combos", { cache: "no-store", signal }),
+        fetch("/api/providers", { cache: "no-store", signal }),
+        fetch("/api/provider-nodes", { cache: "no-store", signal }),
+        useSettingsStore.getState().fetchSettings(),
+      ]);
+      const combosData = await combosRes.json().catch(() => ({}));
+      const providersData = await providersRes.json().catch(() => ({}));
+      const nodesData = nodesRes.ok ? await nodesRes.json().catch(() => ({})) : {};
+      if (signal?.aborted) return;
+
+      const safeSettings = settingsData || {};
+
+      if (!combosRes.ok || !providersRes.ok) {
+        setLoadError("Failed to load combos. Please try again.");
+      } else {
+        setLoadError(null);
+      }
+
+      // Only LLM combos here - webSearch/webFetch combos belong to media-providers/web
+      const nextCombos = combosRes.ok ? (combosData.combos || []).filter(c => !c.kind || c.kind === "llm") : null;
+      const nextActiveProviders = providersRes.ok ? (providersData.connections || []).filter((c) => c.isActive !== false) : null;
+      const nextProviderNodes = nodesRes.ok ? (nodesData.nodes || []) : null;
+      const nextComboStrategies = safeSettings.comboStrategies || {};
+      const rawAdapter = safeSettings.capacityAdapter || {};
+      const normalized = {};
+      for (const cap of CAPACITY_ADAPTER_CAPS) {
+        normalized[cap.key] = normalizeCapEntry(rawAdapter[cap.key]);
+      }
+
+      if (nextCombos !== null) setCombos(nextCombos);
+      if (nextActiveProviders !== null) setActiveProviders(nextActiveProviders);
+      if (nextProviderNodes !== null) setProviderNodes(nextProviderNodes);
+      setComboStrategies(nextComboStrategies);
+      setCapacityAdapter(normalized);
+
+      const prev = getCachedPageData("combos") || {};
+      setCachedPageData("combos", {
+        combos: nextCombos ?? prev.combos ?? [],
+        activeProviders: nextActiveProviders ?? prev.activeProviders ?? [],
+        providerNodes: nextProviderNodes ?? prev.providerNodes ?? [],
+        comboStrategies: nextComboStrategies,
+        capacityAdapter: normalized,
+      });
+    } catch (error) {
+      if (error?.name !== "AbortError") {
+        console.log("Error fetching data:", error);
+        setLoadError("Failed to load combos. Please try again.");
+      }
+    } finally {
+      if (!signal?.aborted) setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    fetchData({ signal: controller.signal });
+    return () => { controller.abort(); };
+  }, [fetchData]);
 
   // Drop stale selection when the combo list changes (delete / refresh).
   useEffect(() => {
@@ -195,7 +259,7 @@ function CombosPageContent() {
     setPresetLoading(source);
     try {
       const previewRes = await fetch(`/api/combos/presets?source=${source}`);
-      const preview = await previewRes.json();
+      const preview = await previewRes.json().catch(() => ({}));
       if (!previewRes.ok) {
         notify.error(preview.error || `Failed to preview ${label}`);
         return;
@@ -228,7 +292,7 @@ function CombosPageContent() {
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify({ source }),
             });
-            const data = await res.json();
+            const data = await res.json().catch(() => ({}));
             if (!res.ok) {
               notify.error(data.error || `Failed to generate ${label}`);
               return;
@@ -251,57 +315,17 @@ function CombosPageContent() {
     }
   };
 
-  const fetchData = async () => {
-    try {
-      const [combosRes, providersRes, nodesRes, settingsData] = await Promise.all([
-        fetch("/api/combos"),
-        fetch("/api/providers"),
-        fetch("/api/provider-nodes"),
-        useSettingsStore.getState().fetchSettings(),
-      ]);
-      const combosData = await combosRes.json();
-      const providersData = await providersRes.json();
-      const nodesData = nodesRes.ok ? await nodesRes.json() : {};
-      const safeSettings = settingsData || {};
-
-      // Only LLM combos here - webSearch/webFetch combos belong to media-providers/web
-      const nextCombos = combosRes.ok ? (combosData.combos || []).filter(c => !c.kind || c.kind === "llm") : null;
-      const nextActiveProviders = providersRes.ok ? (providersData.connections || []).filter((c) => c.isActive !== false) : null;
-      const nextProviderNodes = nodesRes.ok ? (nodesData.nodes || []) : null;
-      const nextComboStrategies = safeSettings.comboStrategies || {};
-      const rawAdapter = safeSettings.capacityAdapter || {};
-      const normalized = {};
-      for (const cap of CAPACITY_ADAPTER_CAPS) {
-        normalized[cap.key] = normalizeCapEntry(rawAdapter[cap.key]);
-      }
-
-      if (nextCombos !== null) setCombos(nextCombos);
-      if (nextActiveProviders !== null) setActiveProviders(nextActiveProviders);
-      if (nextProviderNodes !== null) setProviderNodes(nextProviderNodes);
-      setComboStrategies(nextComboStrategies);
-      setCapacityAdapter(normalized);
-
-      const prev = getCachedPageData("combos") || {};
-      setCachedPageData("combos", {
-        combos: nextCombos ?? prev.combos ?? [],
-        activeProviders: nextActiveProviders ?? prev.activeProviders ?? [],
-        providerNodes: nextProviderNodes ?? prev.providerNodes ?? [],
-        comboStrategies: nextComboStrategies,
-        capacityAdapter: normalized,
-      });
-    } catch (error) {
-      console.log("Error fetching data:", error);
-    } finally {
-      setLoading(false);
-    }
-  };
-
   const handleSetCapacityAdapter = async (next) => {
+    const prevAdapter = capacityAdapter;
     setCapacityAdapter(next);
     try {
-      await useSettingsStore.getState().patchSettings({ capacityAdapter: next });
+      const ok = await useSettingsStore.getState().patchSettings({ capacityAdapter: next });
+      if (!ok) throw new Error("Failed to update adapter settings");
+      syncCombosCache({ capacityAdapter: next });
     } catch (error) {
       console.log("Error updating capacity adapter:", error);
+      setCapacityAdapter(prevAdapter);
+      notify.error("Failed to update adapter settings");
     }
   };
 
@@ -322,7 +346,7 @@ function CombosPageContent() {
         setDuplicateDraft(null);
         notify.success(`Combo "${data.name}" created`);
       } else {
-        const err = await res.json();
+        const err = await res.json().catch(() => ({}));
         notify.error(err.error || "Failed to create combo");
       }
     } catch (error) {
@@ -348,7 +372,7 @@ function CombosPageContent() {
         setEditingCombo(null);
         notify.success(`Combo "${data.name}" updated`);
       } else {
-        const err = await res.json();
+        const err = await res.json().catch(() => ({}));
         notify.error(err.error || "Failed to update combo");
       }
     } catch (error) {
@@ -413,8 +437,10 @@ function CombosPageContent() {
   };
 
   const persistComboStrategies = async (updated) => {
-    await useSettingsStore.getState().patchSettings({ comboStrategies: updated });
+    const ok = await useSettingsStore.getState().patchSettings({ comboStrategies: updated });
+    if (!ok) throw new Error("Failed to update combo strategy");
     setComboStrategies(updated);
+    syncCombosCache({ comboStrategies: updated });
   };
 
   const handleDelete = async (id) => {
@@ -427,14 +453,27 @@ function CombosPageContent() {
         try {
           const res = await fetch(`/api/combos/${id}`, { method: "DELETE" });
           if (res.ok) {
-            if (combo?.name) {
-              await persistComboStrategies(pruneStrategiesForNames([combo.name]));
-            }
-            setCombos((prev) => prev.filter((c) => c.id !== id));
+            setCombos((prev) => {
+              const next = prev.filter((c) => c.id !== id);
+              syncCombosCache({ combos: next });
+              return next;
+            });
             setSelectedIds((prev) => prev.filter((x) => x !== id));
+            setConfirmState(null);
             notify.success(combo?.name ? `Deleted combo "${combo.name}"` : "Combo deleted");
+            if (combo?.name) {
+              try {
+                await persistComboStrategies(pruneStrategiesForNames([combo.name]));
+              } catch (strategyErr) {
+                console.log("Error cleaning up combo strategy:", strategyErr);
+                notify.error("Combo deleted, but failed to clean up routing strategy");
+              }
+            }
+          } else {
+            const err = await res.json().catch(() => ({}));
+            notify.error(err.error || "Failed to delete combo");
+            setConfirmState((prev) => prev ? { ...prev, loading: false } : null);
           }
-          setConfirmState(null);
         } catch (error) {
           console.log("Error deleting combo:", error);
           notify.error("Failed to delete combo");
@@ -457,13 +496,20 @@ function CombosPageContent() {
         setBulkBusy(true);
         try {
           const ids = selectedCombos.map((c) => c.id);
-          const names = selectedCombos.map((c) => c.name);
           const results = await Promise.all(
             ids.map((id) => fetch(`/api/combos/${id}`, { method: "DELETE" }))
           );
-          const failed = results.filter((r) => !r.ok).length;
-          await persistComboStrategies(pruneStrategiesForNames(names));
-          setCombos((prev) => prev.filter((c) => !ids.includes(c.id)));
+          const deletedIds = new Set(ids.filter((_, idx) => results[idx].ok));
+          const deletedNames = selectedCombos.filter((c) => deletedIds.has(c.id)).map((c) => c.name);
+          const failed = results.length - deletedIds.size;
+          if (deletedNames.length > 0) {
+            await persistComboStrategies(pruneStrategiesForNames(deletedNames));
+          }
+          setCombos((prev) => {
+            const next = prev.filter((c) => !deletedIds.has(c.id));
+            syncCombosCache({ combos: next });
+            return next;
+          });
           clearSelection();
           setConfirmState(null);
           if (failed > 0) notify.warning(`Deleted with ${failed} failure${failed === 1 ? "" : "s"}.`);
@@ -495,6 +541,7 @@ function CombosPageContent() {
       await persistComboStrategies(updated);
     } catch (error) {
       console.log("Error updating combo strategy:", error);
+      notify.error("Failed to update combo strategy");
     }
   };
 
@@ -529,6 +576,26 @@ function CombosPageContent() {
 
   return (
     <div className="flex min-w-0 flex-col gap-5">
+      {loadError && (
+        <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-[12px] border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-600 dark:text-red-400">
+          <div className="flex items-center gap-2 min-w-0">
+            <span aria-hidden="true" className="material-symbols-outlined text-[18px] shrink-0">error</span>
+            <span>{loadError}</span>
+          </div>
+          <Button
+            size="xs"
+            variant="secondary"
+            icon="refresh"
+            onClick={() => {
+              setLoading(true);
+              setLoadError(null);
+              fetchData();
+            }}
+          >
+            Retry
+          </Button>
+        </div>
+      )}
       {/* Compact Workspace Action & Filter Header (Progressive Disclosure for Strategy Guide) */}
       <div className="flex flex-col gap-3 rounded-[14px] border border-border-subtle bg-surface/80 p-3.5 shadow-[var(--shadow-soft)]">
         <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
@@ -634,7 +701,28 @@ function CombosPageContent() {
       </div>
 
       {/* Combos List */}
-      {combos.length === 0 ? (
+      {loadError && combos.length === 0 ? (
+        <Card>
+          <div className="text-center py-12">
+            <div className="inline-flex items-center justify-center w-16 h-16 rounded-full bg-red-500/10 text-red-500 mb-4">
+              <span className="material-symbols-outlined text-[32px]">error</span>
+            </div>
+            <p className="text-text-main font-medium mb-1">Unable to load combos</p>
+            <p className="text-sm text-text-muted mb-4">{loadError}</p>
+            <Button
+              icon="refresh"
+              onClick={() => {
+                setLoading(true);
+                setLoadError(null);
+                fetchData();
+              }}
+              className="w-full sm:w-auto"
+            >
+              Retry
+            </Button>
+          </div>
+        </Card>
+      ) : combos.length === 0 ? (
         <Card>
           <div className="text-center py-12">
             <div className="inline-flex items-center justify-center w-16 h-16 rounded-full bg-primary/10 text-primary mb-4">
@@ -696,6 +784,7 @@ function CombosPageContent() {
                       options={STRATEGY_OPTIONS}
                       value=""
                       placeholder="Set strategy…"
+                      aria-label="Set strategy for selected combos"
                       disabled={bulkBusy}
                       onChange={(e) => {
                         const v = e.target.value;
@@ -954,7 +1043,7 @@ const ComboCard = memo(function ComboCard({ combo, getCaps, comboByName = {}, ac
                 <button
                   type="button"
                   onClick={() => setShowAllModels((v) => !v)}
-                  className="rounded px-1.5 py-0.5 text-[10px] font-medium text-primary hover:bg-primary/10 transition-colors"
+                  className="inline-flex min-h-[44px] min-w-[44px] sm:min-h-0 sm:min-w-0 items-center justify-center rounded px-2.5 sm:px-1.5 py-1 sm:py-0.5 text-[10px] font-medium text-primary hover:bg-primary/10 transition-colors"
                 >
                   {showAllModels ? "Show less" : `+${combo.models.length - 3} more`}
                 </button>
@@ -977,8 +1066,9 @@ const ComboCard = memo(function ComboCard({ combo, getCaps, comboByName = {}, ac
               <div className="mt-2 flex min-w-0 flex-wrap items-center gap-1.5">
                 <span className="text-[11px] font-medium text-text-muted">Judge</span>
                 <button
+                  type="button"
                   onClick={() => setShowJudgeSelect(true)}
-                  className="inline-flex max-w-full items-center gap-1 rounded border border-dashed border-primary/40 px-1.5 py-0.5 font-mono text-[11px] text-primary hover:border-primary hover:bg-primary/5 transition-colors"
+                  className="inline-flex min-h-[44px] sm:min-h-0 max-w-full items-center gap-1 rounded border border-dashed border-primary/40 px-2 sm:px-1.5 py-1 sm:py-0.5 font-mono text-[11px] text-primary hover:border-primary hover:bg-primary/5 transition-colors"
                   title="Pick the model that fuses panel answers"
                 >
                   <span className="material-symbols-outlined text-[13px]">gavel</span>
@@ -986,8 +1076,10 @@ const ComboCard = memo(function ComboCard({ combo, getCaps, comboByName = {}, ac
                 </button>
                 {judge && (
                   <button
+                    type="button"
                     onClick={() => onSetStrategy({ judgeModel: "" })}
-                    className="p-0.5 rounded text-text-muted hover:text-red-500 hover:bg-red-500/10 transition-colors"
+                    aria-label="Reset judge to Auto"
+                    className="flex min-h-[44px] min-w-[44px] sm:min-h-0 sm:min-w-0 items-center justify-center p-1 sm:p-0.5 rounded text-text-muted hover:text-red-500 hover:bg-red-500/10 transition-colors"
                     title="Reset judge to Auto"
                   >
                     <span className="material-symbols-outlined text-[13px]">close</span>
@@ -1003,8 +1095,9 @@ const ComboCard = memo(function ComboCard({ combo, getCaps, comboByName = {}, ac
                 <div className="mt-2 flex min-w-0 flex-wrap items-center gap-1.5">
                   <span className="text-[11px] font-medium text-text-muted">Router</span>
                   <button
+                    type="button"
                     onClick={() => setShowRouterSelect(true)}
-                    className="inline-flex max-w-full items-center gap-1 rounded border border-dashed border-primary/40 px-1.5 py-0.5 font-mono text-[11px] text-primary hover:border-primary hover:bg-primary/5 transition-colors"
+                    className="inline-flex min-h-[44px] sm:min-h-0 max-w-full items-center gap-1 rounded border border-dashed border-primary/40 px-2 sm:px-1.5 py-1 sm:py-0.5 font-mono text-[11px] text-primary hover:border-primary hover:bg-primary/5 transition-colors"
                     title="Pick the System One model that decides model routing"
                   >
                     <span className="material-symbols-outlined text-[13px]">psychology</span>
@@ -1025,8 +1118,9 @@ const ComboCard = memo(function ComboCard({ combo, getCaps, comboByName = {}, ac
                     </span>
                   )}
                   <button
+                    type="button"
                     onClick={() => setShowPolicyModal(true)}
-                    className="inline-flex items-center gap-1 rounded border border-border/70 bg-black/[0.02] dark:bg-white/[0.02] px-2 py-0.5 text-[11px] text-text-main hover:border-primary/50 hover:bg-primary/5 transition-colors"
+                    className="inline-flex min-h-[44px] sm:min-h-0 items-center gap-1 rounded border border-border/70 bg-black/[0.02] dark:bg-white/[0.02] px-2.5 sm:px-2 py-1 sm:py-0.5 text-[11px] text-text-main hover:border-primary/50 hover:bg-primary/5 transition-colors"
                     title="Configure routing policy and prompt cache retention"
                   >
                     <span className="material-symbols-outlined text-[13px] text-text-muted">tune</span>
@@ -1034,8 +1128,10 @@ const ComboCard = memo(function ComboCard({ combo, getCaps, comboByName = {}, ac
                   </button>
                   {routerModel && (
                     <button
+                      type="button"
                       onClick={() => onSetStrategy({ routerModel: "" })}
-                      className="p-0.5 rounded text-text-muted hover:text-red-500 hover:bg-red-500/10 transition-colors"
+                      aria-label="Reset router to Auto"
+                      className="flex min-h-[44px] min-w-[44px] sm:min-h-0 sm:min-w-0 items-center justify-center p-1 sm:p-0.5 rounded text-text-muted hover:text-red-500 hover:bg-red-500/10 transition-colors"
                       title="Reset router to Auto"
                     >
                       <span className="material-symbols-outlined text-[13px]">close</span>
@@ -1054,6 +1150,7 @@ const ComboCard = memo(function ComboCard({ combo, getCaps, comboByName = {}, ac
             <Select
               options={STRATEGY_OPTIONS}
               value={current}
+              aria-label={`Routing strategy for ${combo.name}`}
               onChange={(e) => onSetStrategy({ fallbackStrategy: e.target.value })}
               selectClassName="py-1.5 text-xs"
             />
@@ -1298,7 +1395,8 @@ function CapacityAdapterCap({ cap, entry, onChange, activeProviders, getCaps }) 
                         type="button"
                         onClick={() => handleMove(index, -1)}
                         disabled={!enabled || index === 0}
-                        className={`p-1 rounded transition-colors ${
+                        aria-label={`Move ${model} up`}
+                        className={`inline-flex min-h-[44px] min-w-[44px] sm:min-h-0 sm:min-w-0 items-center justify-center p-1 rounded transition-colors ${
                           !enabled || index === 0
                             ? "text-text-muted/20 cursor-not-allowed"
                             : "text-text-muted hover:text-primary hover:bg-black/5 dark:hover:bg-white/5"
@@ -1311,7 +1409,8 @@ function CapacityAdapterCap({ cap, entry, onChange, activeProviders, getCaps }) 
                         type="button"
                         onClick={() => handleMove(index, 1)}
                         disabled={!enabled || index === models.length - 1}
-                        className={`p-1 rounded transition-colors ${
+                        aria-label={`Move ${model} down`}
+                        className={`inline-flex min-h-[44px] min-w-[44px] sm:min-h-0 sm:min-w-0 items-center justify-center p-1 rounded transition-colors ${
                           !enabled || index === models.length - 1
                             ? "text-text-muted/20 cursor-not-allowed"
                             : "text-text-muted hover:text-primary hover:bg-black/5 dark:hover:bg-white/5"
@@ -1327,7 +1426,8 @@ function CapacityAdapterCap({ cap, entry, onChange, activeProviders, getCaps }) 
                       type="button"
                       onClick={() => handleRemove(index)}
                       disabled={!enabled}
-                      className={`p-1 rounded transition-colors ${
+                      aria-label={`Remove ${model}`}
+                      className={`inline-flex min-h-[44px] min-w-[44px] sm:min-h-0 sm:min-w-0 items-center justify-center p-1 rounded transition-colors ${
                         !enabled
                           ? "text-text-muted/20 cursor-not-allowed"
                           : "text-text-muted hover:text-red-500 hover:bg-red-500/10"
@@ -1394,7 +1494,8 @@ function ModelItem({ id, index, model, isFirst, isLast, onEdit, onMoveUp, onMove
         {...attributes}
         {...listeners}
         type="button"
-        className="cursor-grab touch-none p-0.5 rounded text-text-muted hover:text-primary active:cursor-grabbing shrink-0"
+        aria-label={`Drag ${model} to reorder`}
+        className="flex min-h-[44px] min-w-[44px] sm:min-h-0 sm:min-w-0 items-center justify-center cursor-grab touch-none p-0.5 rounded text-text-muted hover:text-primary active:cursor-grabbing shrink-0"
         title="Drag to reorder"
       >
         <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor">
@@ -1430,17 +1531,21 @@ function ModelItem({ id, index, model, isFirst, isLast, onEdit, onMoveUp, onMove
       {/* Priority arrows */}
       <div className="flex shrink-0 items-center gap-0.5">
         <button
+          type="button"
           onClick={onMoveUp}
           disabled={isFirst}
-          className={`p-0.5 rounded ${isFirst ? "text-text-muted/20 cursor-not-allowed" : "text-text-muted hover:text-primary hover:bg-black/5 dark:hover:bg-white/5"}`}
+          aria-label={`Move ${model} up`}
+          className={`flex min-h-[44px] min-w-[44px] sm:min-h-0 sm:min-w-0 items-center justify-center p-1 sm:p-0.5 rounded ${isFirst ? "text-text-muted/20 cursor-not-allowed" : "text-text-muted hover:text-primary hover:bg-black/5 dark:hover:bg-white/5"}`}
           title="Move up"
         >
           <span className="material-symbols-outlined text-[12px]">arrow_upward</span>
         </button>
         <button
+          type="button"
           onClick={onMoveDown}
           disabled={isLast}
-          className={`p-0.5 rounded ${isLast ? "text-text-muted/20 cursor-not-allowed" : "text-text-muted hover:text-primary hover:bg-black/5 dark:hover:bg-white/5"}`}
+          aria-label={`Move ${model} down`}
+          className={`flex min-h-[44px] min-w-[44px] sm:min-h-0 sm:min-w-0 items-center justify-center p-1 sm:p-0.5 rounded ${isLast ? "text-text-muted/20 cursor-not-allowed" : "text-text-muted hover:text-primary hover:bg-black/5 dark:hover:bg-white/5"}`}
           title="Move down"
         >
           <span className="material-symbols-outlined text-[12px]">arrow_downward</span>
@@ -1449,8 +1554,10 @@ function ModelItem({ id, index, model, isFirst, isLast, onEdit, onMoveUp, onMove
 
       {/* Remove */}
       <button
+        type="button"
         onClick={onRemove}
-        className="p-0.5 hover:bg-red-500/10 rounded text-text-muted hover:text-red-500 transition-colors duration-[140ms]"
+        aria-label={`Remove ${model}`}
+        className="flex min-h-[44px] min-w-[44px] sm:min-h-0 sm:min-w-0 items-center justify-center p-1 sm:p-0.5 hover:bg-red-500/10 rounded text-text-muted hover:text-red-500 transition-colors duration-[140ms]"
         title="Remove"
       >
         <span className="material-symbols-outlined text-[12px]">close</span>
@@ -1494,7 +1601,7 @@ function ComboFormModal({ isOpen, combo, initialDraft = null, onClose, onSave, a
       try {
         const aliasesRes = await fetch("/api/models/alias");
         if (!aliasesRes.ok || cancelled) return;
-        const aliasesData = await aliasesRes.json();
+        const aliasesData = await aliasesRes.json().catch(() => ({}));
         if (!cancelled) setModelAliases(aliasesData.aliases || {});
       } catch (error) {
         console.error("Error fetching modal data:", error);
@@ -1554,8 +1661,11 @@ function ComboFormModal({ isOpen, combo, initialDraft = null, onClose, onSave, a
   const handleSave = async () => {
     if (!validateName(name)) return;
     setSaving(true);
-    await onSave({ name: name.trim(), models });
-    setSaving(false);
+    try {
+      await onSave({ name: name.trim(), models });
+    } finally {
+      setSaving(false);
+    }
   };
 
   const isEdit = !!combo;
@@ -1620,8 +1730,9 @@ function ComboFormModal({ isOpen, combo, initialDraft = null, onClose, onSave, a
 
             {/* Add Model button */}
             <button
+              type="button"
               onClick={() => setShowModelSelect(true)}
-              className="w-full mt-2 py-2 border border-dashed border-black/10 dark:border-white/10 rounded-lg text-xs text-primary font-medium hover:text-primary hover:border-primary/50 transition-colors flex items-center justify-center gap-1"
+              className="w-full min-h-[44px] sm:min-h-0 mt-2 py-2 border border-dashed border-black/10 dark:border-white/10 rounded-lg text-xs text-primary font-medium hover:text-primary hover:border-primary/50 transition-colors flex items-center justify-center gap-1"
             >
               <span className="material-symbols-outlined text-[16px]">add</span>
               Add Model

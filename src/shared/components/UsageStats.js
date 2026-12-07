@@ -251,6 +251,8 @@ export default function UsageStats({ period: periodProp, setPeriod: setPeriodPro
   const [stats, setStats] = useState(() => initialStats);
   const [loading, setLoading] = useState(() => !initialStats);
   const [fetching, setFetching] = useState(false);
+  const [statsError, setStatsError] = useState("");
+  const [retryNonce, setRetryNonce] = useState(0);
   const [tableView, setTableView] = useState("model");
   const [tableSearch, setTableSearch] = useState("");
   const [viewMode, setViewMode] = useState("costs");
@@ -299,36 +301,53 @@ export default function UsageStats({ period: periodProp, setPeriod: setPeriodPro
   // Fetch filtered stats via REST when period changes
   useEffect(() => {
     const controller = new AbortController();
-    // First load: show full spinner; subsequent: show subtle fetching indicator
-    if (isInitialLoad.current) {
-      isInitialLoad.current = false;
-      setLoading(true);
-    } else {
-      setFetching(true);
-    }
+    const raf = requestAnimationFrame(() => {
+      if (controller.signal.aborted) return;
+      setStatsError("");
+      // First load: show full spinner; subsequent: show subtle fetching indicator
+      if (isInitialLoad.current) {
+        isInitialLoad.current = false;
+        setLoading(true);
+      } else {
+        setFetching(true);
+      }
 
-    fetch(`/api/usage/stats?period=${period}`, { signal: controller.signal })
-      .then((r) => r.ok ? r.json() : null)
-      .then((data) => {
-        if (controller.signal.aborted) return;
-        if (data) {
-          hasLoadedStats.current = true;
-          setStats((prev) => {
-            const merged = { ...prev, ...data };
-            setCachedPageData(`usage:stats:${period}`, merged);
-            return merged;
-          });
-        }
-      })
-      .catch(() => {})
-      .finally(() => {
-        if (!controller.signal.aborted) {
-          setLoading(false);
-          setFetching(false);
-        }
-      });
-    return () => controller.abort();
-  }, [period]);
+      fetch(`/api/usage/stats?period=${period}`, { signal: controller.signal })
+        .then(async (r) => {
+          const data = await r.json().catch(() => ({}));
+          if (!r.ok) {
+            throw new Error(data?.error || `Failed to load usage statistics (HTTP ${r.status})`);
+          }
+          return data;
+        })
+        .then((data) => {
+          if (controller.signal.aborted) return;
+          if (data) {
+            hasLoadedStats.current = true;
+            setStatsError("");
+            setStats((prev) => {
+              const merged = { ...prev, ...data };
+              setCachedPageData(`usage:stats:${period}`, merged);
+              return merged;
+            });
+          }
+        })
+        .catch((error) => {
+          if (error?.name === "AbortError" || controller.signal.aborted) return;
+          setStatsError(error?.message || "Failed to load usage statistics.");
+        })
+        .finally(() => {
+          if (!controller.signal.aborted) {
+            setLoading(false);
+            setFetching(false);
+          }
+        });
+    });
+    return () => {
+      controller.abort();
+      cancelAnimationFrame(raf);
+    };
+  }, [period, retryNonce]);
 
   // SSE connection - real-time updates for activeRequests + recentRequests only
   useEffect(() => {
@@ -524,7 +543,25 @@ export default function UsageStats({ period: periodProp, setPeriod: setPeriodPro
   }, [router, searchParams]);
 
   if (loading && !stats) return <UsageDashboardSkeleton />;
-  if (!stats && !loading) return <div className="text-text-muted">Failed to load usage statistics.</div>;
+  if (!stats && !loading) {
+    return (
+      <Card padding="lg" className="flex flex-col items-center justify-center gap-3 py-10 text-center">
+        <span aria-hidden="true" className="material-symbols-outlined text-[32px] text-red-500">error</span>
+        <p className="text-sm font-medium text-text-main">{statsError || "Failed to load usage statistics."}</p>
+        <Button
+          size="sm"
+          variant="secondary"
+          icon="refresh"
+          onClick={() => {
+            isInitialLoad.current = true;
+            setRetryNonce((n) => n + 1);
+          }}
+        >
+          Retry
+        </Button>
+      </Card>
+    );
+  }
 
   const spinner = (
     <div className="flex items-center justify-center py-12 text-text-muted">
@@ -534,6 +571,14 @@ export default function UsageStats({ period: periodProp, setPeriod: setPeriodPro
 
   return (
     <div className="flex min-w-0 flex-col gap-6">
+      {statsError && (
+        <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-2.5 text-xs text-red-600 dark:text-red-400">
+          <span>{statsError}</span>
+          <Button size="xs" variant="secondary" icon="refresh" onClick={() => setRetryNonce((n) => n + 1)}>
+            Retry
+          </Button>
+        </div>
+      )}
       {/* Period selector (hidden when controlled by parent) */}
       {!hidePeriodSelector && (
         <div className="flex w-full items-center gap-2 sm:w-auto sm:self-end">
@@ -541,9 +586,10 @@ export default function UsageStats({ period: periodProp, setPeriod: setPeriodPro
             {PERIODS.map((p) => (
               <button
                 key={p.value}
+                type="button"
                 onClick={() => setPeriod(p.value)}
                 disabled={fetching}
-                className={`rounded-md px-3 py-1 text-sm font-medium transition-colors ${period === p.value ? "bg-primary text-white shadow-sm" : "text-text-muted hover:bg-bg-hover hover:text-text"}`}
+                className={`min-h-[44px] sm:min-h-0 rounded-md px-3 py-1 text-sm font-medium transition-colors ${period === p.value ? "bg-primary text-white shadow-sm" : "text-text-muted hover:bg-bg-hover hover:text-text"}`}
               >
                 {p.label}
               </button>
@@ -592,7 +638,8 @@ export default function UsageStats({ period: periodProp, setPeriod: setPeriodPro
             <select
               value={tableView}
               onChange={(e) => setTableView(e.target.value)}
-              className="h-11 sm:h-9 w-full rounded-lg border border-border bg-surface px-3 py-1.5 text-sm font-medium text-text-main focus:outline-none focus:ring-2 focus:ring-primary/50 sm:w-auto"
+              aria-label="Select usage table view"
+              className="h-11 sm:h-9 w-full rounded-lg border border-border bg-surface px-3 py-1.5 text-base sm:text-sm font-medium text-text-main focus:outline-none focus:ring-2 focus:ring-primary/50 sm:w-auto"
               style={{ colorScheme: 'auto' }}
             >
               {TABLE_OPTIONS.map((opt) => (

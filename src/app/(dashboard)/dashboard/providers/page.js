@@ -181,6 +181,7 @@ export default function ProvidersPage() {
   const [statsTimestamp, setStatsTimestamp] = useState(() => initialCache?.statsTimestamp || 0);
   const [providerNodes, setProviderNodes] = useState(() => initialCache?.providerNodes || []);
   const [loading, setLoading] = useState(() => !initialCache);
+  const [loadError, setLoadError] = useState(null);
   const [showAllApikey, setShowAllApikey] = useState(false);
   const [showAddCompatibleModal, setShowAddCompatibleModal] = useState(false);
   const [showAddAnthropicCompatibleModal, setShowAddAnthropicCompatibleModal] =
@@ -252,72 +253,68 @@ export default function ProvidersPage() {
       return (a.name || "").localeCompare(b.name || "");
     }), [getProviderStats]);
 
-  const fetchData = useCallback(async ({ silent = false } = {}) => {
-    try {
-      const [connectionsRes, nodesRes] = await Promise.all([
-        fetch("/api/providers", { cache: "no-store" }),
-        fetch("/api/provider-nodes", { cache: "no-store" }),
-      ]);
-      const connectionsData = await connectionsRes.json();
-      const nodesData = await nodesRes.json();
-      const nextConnections = connectionsRes.ok ? (connectionsData.connections || []) : null;
-      const nextNodes = nodesRes.ok ? (nodesData.nodes || []) : null;
-      const now = Date.now();
-      if (nextConnections !== null) {
-        setConnections(nextConnections);
-        setStatsTimestamp(now);
-      }
-      if (nextNodes !== null) setProviderNodes(nextNodes);
-      if (nextConnections !== null || nextNodes !== null) {
-        const prev = getCachedPageData("providers") || {};
-        setCachedPageData("providers", {
-          connections: nextConnections ?? prev.connections ?? [],
-          providerNodes: nextNodes ?? prev.providerNodes ?? [],
-          statsTimestamp: now,
-        });
-      }
-    } catch (error) {
-      console.log("Error fetching data:", error);
-    } finally {
-      if (!silent) setLoading(false);
+  const loadProvidersPayload = useCallback(async (signal) => {
+    const [connectionsRes, nodesRes] = await Promise.all([
+      fetch("/api/providers", { cache: "no-store", signal }),
+      fetch("/api/provider-nodes", { cache: "no-store", signal }),
+    ]);
+    const connectionsData = await connectionsRes.json().catch(() => ({}));
+    const nodesData = await nodesRes.json().catch(() => ({}));
+    return {
+      ok: connectionsRes.ok && nodesRes.ok,
+      nextConnections: connectionsRes.ok ? (connectionsData.connections || []) : null,
+      nextNodes: nodesRes.ok ? (nodesData.nodes || []) : null,
+    };
+  }, []);
+
+  const applyProvidersPayload = useCallback(({ ok, nextConnections, nextNodes }) => {
+    const now = Date.now();
+    if (nextConnections !== null) {
+      setConnections(nextConnections);
+      setStatsTimestamp(now);
+    }
+    if (nextNodes !== null) setProviderNodes(nextNodes);
+    setLoadError(ok ? null : "Failed to load providers. Please try again.");
+
+    if (nextConnections !== null || nextNodes !== null) {
+      const prev = getCachedPageData("providers") || {};
+      setCachedPageData("providers", {
+        connections: nextConnections ?? prev.connections ?? [],
+        providerNodes: nextNodes ?? prev.providerNodes ?? [],
+        statsTimestamp: now,
+      });
     }
   }, []);
 
+  const fetchData = useCallback(async ({ silent = false } = {}) => {
+    try {
+      const payload = await loadProvidersPayload();
+      applyProvidersPayload(payload);
+    } catch (error) {
+      console.log("Error fetching data:", error);
+      setLoadError("Failed to load providers. Please try again.");
+    } finally {
+      if (!silent) setLoading(false);
+    }
+  }, [loadProvidersPayload, applyProvidersPayload]);
+
   useEffect(() => {
     const controller = new AbortController();
-    (async () => {
-      try {
-        const [connectionsRes, nodesRes] = await Promise.all([
-          fetch("/api/providers", { cache: "no-store", signal: controller.signal }),
-          fetch("/api/provider-nodes", { cache: "no-store", signal: controller.signal }),
-        ]);
-        const connectionsData = await connectionsRes.json();
-        const nodesData = await nodesRes.json();
-        if (controller.signal.aborted) return;
-        const nextConnections = connectionsRes.ok ? (connectionsData.connections || []) : null;
-        const nextNodes = nodesRes.ok ? (nodesData.nodes || []) : null;
-        const now = Date.now();
-        if (nextConnections !== null) {
-          setConnections(nextConnections);
-          setStatsTimestamp(now);
+    loadProvidersPayload(controller.signal)
+      .then((payload) => {
+        if (!controller.signal.aborted) applyProvidersPayload(payload);
+      })
+      .catch((error) => {
+        if (error?.name !== "AbortError" && !controller.signal.aborted) {
+          console.log("Error fetching data:", error);
+          setLoadError("Failed to load providers. Please try again.");
         }
-        if (nextNodes !== null) setProviderNodes(nextNodes);
-        if (nextConnections !== null || nextNodes !== null) {
-          const prev = getCachedPageData("providers") || {};
-          setCachedPageData("providers", {
-            connections: nextConnections ?? prev.connections ?? [],
-            providerNodes: nextNodes ?? prev.providerNodes ?? [],
-            statsTimestamp: now,
-          });
-        }
-      } catch (error) {
-        if (error?.name !== "AbortError") console.log("Error fetching data:", error);
-      } finally {
+      })
+      .finally(() => {
         if (!controller.signal.aborted) setLoading(false);
-      }
-    })();
+      });
     return () => { controller.abort(); };
-  }, []);
+  }, [loadProvidersPayload, applyProvidersPayload]);
 
   const matchStatus = (stats, isNoAuth) => {
     if (onlyErrors && !(stats?.error > 0)) return false;
@@ -337,18 +334,50 @@ export default function ProvidersPage() {
     const matches = (c) =>
       c.provider === providerId && authTypes.includes(c.authType);
     const providerConns = connectionsRef.current.filter(matches);
+    if (providerConns.length === 0) return;
+
+    const prevStates = new Map(providerConns.map((c) => [c.id, c.isActive]));
     setConnections((prev) =>
       prev.map((c) => (matches(c) ? { ...c, isActive: newActive } : c)),
     );
-    await Promise.allSettled(
-      providerConns.map((c) =>
-        fetch(`/api/providers/${c.id}`, {
+
+    const results = await Promise.allSettled(
+      providerConns.map(async (c) => {
+        const res = await fetch(`/api/providers/${c.id}`, {
           method: "PUT",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ isActive: newActive }),
-        }),
-      ),
+        });
+        if (!res.ok) {
+          const data = await res.json().catch(() => ({}));
+          throw new Error(data.error || `HTTP ${res.status}`);
+        }
+        return c.id;
+      }),
     );
+
+    const failedIds = new Set();
+    results.forEach((result, idx) => {
+      if (result.status === "rejected") {
+        failedIds.add(providerConns[idx].id);
+      }
+    });
+
+    if (failedIds.size > 0) {
+      setConnections((prev) => {
+        const next = prev.map((c) => (failedIds.has(c.id) ? { ...c, isActive: prevStates.get(c.id) } : c));
+        const cached = getCachedPageData("providers") || {};
+        setCachedPageData("providers", { ...cached, connections: next, statsTimestamp: Date.now() });
+        return next;
+      });
+      notify.error(`Failed to update ${failedIds.size} connection${failedIds.size === 1 ? "" : "s"}`);
+    } else {
+      setConnections((prev) => {
+        const cached = getCachedPageData("providers") || {};
+        setCachedPageData("providers", { ...cached, connections: prev, statsTimestamp: Date.now() });
+        return prev;
+      });
+    }
   }, []);
 
   const handleBatchTest = async (mode, providerId = null) => {
@@ -361,7 +390,12 @@ export default function ProvidersPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ mode, providerId }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setTestResults({ error: data.error || "Test request failed" });
+        notify.error(data.error || "Provider test failed");
+        return;
+      }
       setTestResults(data);
       if (data.summary) {
         const { passed, failed, total } = data.summary;
@@ -494,6 +528,8 @@ export default function ProvidersPage() {
     (showFree && (freeEntries.length > 0 || freeTierEntries.length > 0)) ||
     (showApikey && (apikeyEntries.length > 0 || webCookieEntries.length > 0)) ||
     (showCustom && (compatibleProviders.length > 0 || anthropicCompatibleProviders.length > 0));
+  const hasActiveSearchOrStatusFilter = !!normalizedSearch || statusFilter !== "all" || onlyErrors;
+  const suppressGlobalEmptyForCustom = showCustom && categoryFilter === "custom" && !hasActiveSearchOrStatusFilter;
 
   const visibleProviderIds = new Set([
     ...Object.entries(OAUTH_PROVIDERS).filter(([, info]) => !info.hidden).map(([k]) => k),
@@ -515,6 +551,26 @@ export default function ProvidersPage() {
 
   return (
     <div className="flex min-w-0 flex-col gap-5">
+      {loadError && (
+        <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-[12px] border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-600 dark:text-red-400">
+          <div className="flex items-center gap-2 min-w-0">
+            <span aria-hidden="true" className="material-symbols-outlined text-[18px] shrink-0">error</span>
+            <span>{loadError}</span>
+          </div>
+          <Button
+            size="xs"
+            variant="secondary"
+            icon="refresh"
+            onClick={() => {
+              setLoading(true);
+              setLoadError(null);
+              fetchData();
+            }}
+          >
+            Retry
+          </Button>
+        </div>
+      )}
       {/* Unified Health Summary, Status & Category Filter Bar */}
       <div className="flex flex-col gap-3 rounded-[14px] border border-border-subtle bg-surface/80 p-3 shadow-[var(--shadow-soft)]">
         <div className="flex flex-col gap-2.5 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
@@ -586,7 +642,7 @@ export default function ProvidersPage() {
         </div>
       </div>
 
-      {!hasAnyResult && (
+      {!hasAnyResult && !suppressGlobalEmptyForCustom && (
         <div className="text-center py-8 border border-dashed border-border rounded-xl">
           <span className="material-symbols-outlined text-[32px] text-text-muted mb-2">
             search_off
@@ -640,10 +696,12 @@ export default function ProvidersPage() {
         </div>
         {compatibleProviders.length === 0 &&
         anthropicCompatibleProviders.length === 0 ? (
-          <div className="flex items-center justify-center gap-2 py-2 border border-dashed border-border rounded-xl text-text-muted text-sm">
-            <span className="material-symbols-outlined text-[18px]">extension</span>
-            <span>No custom providers — use buttons above to add OpenAI/Anthropic compatible endpoints</span>
-          </div>
+          !hasActiveSearchOrStatusFilter ? (
+            <div className="flex items-center justify-center gap-2 py-4 px-3 border border-dashed border-border rounded-xl text-text-muted text-sm text-center">
+              <span className="material-symbols-outlined text-[18px]">extension</span>
+              <span>No custom providers — use buttons above to add OpenAI/Anthropic compatible endpoints</span>
+            </div>
+          ) : null
         ) : (
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 sm:gap-4 lg:grid-cols-3 xl:grid-cols-4">
             {[...compatibleProviders, ...anthropicCompatibleProviders].map(
@@ -821,8 +879,9 @@ export default function ProvidersPage() {
         </div>
         {!isApikeySearching && !showAllApikey && hiddenApikeyCount > 0 && (
           <button
+            type="button"
             onClick={() => setShowAllApikey(true)}
-            className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-dashed border-primary/40 px-3 py-2.5 text-sm font-medium text-primary transition-colors hover:border-primary hover:bg-primary/5"
+            className="flex w-full min-h-[44px] sm:min-h-0 items-center justify-center gap-1.5 rounded-lg border border-dashed border-primary/40 px-3 py-2.5 text-sm font-medium text-primary transition-colors hover:border-primary hover:bg-primary/5"
           >
             <span className="material-symbols-outlined text-[16px]">expand_more</span>
             Show all {apikeyEntries.length} providers
@@ -836,7 +895,12 @@ export default function ProvidersPage() {
         isOpen={showAddCompatibleModal}
         onClose={() => setShowAddCompatibleModal(false)}
         onCreated={(node) => {
-          setProviderNodes((prev) => [...prev, node]);
+          setProviderNodes((prev) => {
+            const next = [...prev, node];
+            const cached = getCachedPageData("providers") || {};
+            setCachedPageData("providers", { ...cached, providerNodes: next, statsTimestamp: Date.now() });
+            return next;
+          });
           setShowAddCompatibleModal(false);
         }}
       />
@@ -845,7 +909,12 @@ export default function ProvidersPage() {
         isOpen={showAddAnthropicCompatibleModal}
         onClose={() => setShowAddAnthropicCompatibleModal(false)}
         onCreated={(node) => {
-          setProviderNodes((prev) => [...prev, node]);
+          setProviderNodes((prev) => {
+            const next = [...prev, node];
+            const cached = getCachedPageData("providers") || {};
+            setCachedPageData("providers", { ...cached, providerNodes: next, statsTimestamp: Date.now() });
+            return next;
+          });
           setShowAddAnthropicCompatibleModal(false);
         }}
       />

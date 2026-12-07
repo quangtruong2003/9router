@@ -1,9 +1,10 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useId } from "react";
 import { Card, Button, Input } from "@/shared/components";
 
 export default function LoginPage() {
+  const passwordInputId = useId();
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
   const [resetHint, setResetHint] = useState("");
@@ -17,7 +18,6 @@ export default function LoginPage() {
   const [samlConfigured, setSamlConfigured] = useState(false);
   const [samlLoginLabel, setSamlLoginLabel] = useState("Sign in with SAML SSO");
   const [mustChange, setMustChange] = useState(false);
-  const [newPassword, setNewPassword] = useState("");
 
   // Countdown for rate-limit
   useEffect(() => {
@@ -39,7 +39,7 @@ export default function LoginPage() {
         clearTimeout(timeoutId);
 
         if (res.ok) {
-          const data = await res.json();
+          const data = await res.json().catch(() => ({}));
           if (data.authenticated === true || data.requireLogin === false) {
             window.location.assign("/dashboard");
             return;
@@ -76,42 +76,24 @@ export default function LoginPage() {
         body: JSON.stringify({ password }),
       });
 
+      const data = await res.json().catch(() => ({}));
+
+      if (res.status === 403 && data?.mustChangePassword) {
+        setMustChange(true);
+        setError(data.error || "Default password must be changed before remote access.");
+        return;
+      }
+
       if (res.ok) {
-        const data = await res.json();
-        if (data.mustChangePassword) {
+        if (data?.mustChangePassword) {
           setMustChange(true);
           return;
         }
         window.location.assign("/dashboard");
       } else {
-        const data = await res.json();
-        setError(data.error || "Invalid password");
-        if (data.resetHint) setResetHint(data.resetHint);
-        if (data.retryAfter) setRetryAfter(Number(data.retryAfter));
-      }
-    } catch (err) {
-      setError("An error occurred. Please try again.");
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  // Force a new password before entering the dashboard (default + remote).
-  const handleSetNewPassword = async (e) => {
-    e.preventDefault();
-    setLoading(true);
-    setError("");
-    try {
-      const res = await fetch("/api/settings", {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ currentPassword: password, newPassword }),
-      });
-      if (res.ok) {
-        window.location.assign("/dashboard");
-      } else {
-        const data = await res.json();
-        setError(data.error || "Failed to set password");
+        setError(data?.error || "Invalid password");
+        if (data?.resetHint) setResetHint(data.resetHint);
+        if (data?.retryAfter) setRetryAfter(Number(data.retryAfter));
       }
     } catch (err) {
       setError("An error occurred. Please try again.");
@@ -166,26 +148,40 @@ export default function LoginPage() {
               <div className="h-3.5 w-40 mx-auto rounded bg-surface-2 animate-pulse mt-1" />
             </div>
           ) : mustChange ? (
-            <form onSubmit={handleSetNewPassword} className="flex flex-col gap-4">
-              <p className="text-sm text-amber-600 dark:text-amber-400 text-center">
-                Set a new password before accessing the dashboard remotely.
-              </p>
-              <div className="flex flex-col gap-2">
-                <label className="text-sm font-medium">New password</label>
-                <Input
-                  type="password"
-                  placeholder="Enter new password"
-                  value={newPassword}
-                  onChange={(e) => setNewPassword(e.target.value)}
-                  required
-                  autoFocus
-                />
-                {error && <p className="text-xs text-red-500">{error}</p>}
+            <div className="flex flex-col gap-4">
+              <div role="alert" className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-sm text-amber-700 dark:text-amber-300">
+                <p className="font-semibold mb-1">Remote access blocked with default password</p>
+                <p className="text-xs leading-relaxed">
+                  {error || "Default password must be changed before remote access."}
+                </p>
               </div>
-              <Button type="submit" variant="primary" className="w-full" loading={loading} disabled={!newPassword}>
-                Set password
+              <div className="space-y-2 text-xs text-text-muted leading-relaxed">
+                <p className="font-medium text-text-main">To enable remote login, complete one of the following:</p>
+                <ol className="list-decimal list-inside space-y-1.5">
+                  <li>
+                    Open the dashboard from the local host machine and set a custom password in{" "}
+                    <b className="text-text-main">Settings → Security</b>.
+                  </li>
+                  <li>
+                    Or restart 9Router with the{" "}
+                    <code className="bg-sidebar px-1 py-0.5 rounded font-mono">INITIAL_PASSWORD</code>{" "}
+                    environment variable set, then sign in with that password.
+                  </li>
+                </ol>
+              </div>
+              <Button
+                type="button"
+                variant="secondary"
+                className="w-full"
+                onClick={() => {
+                  setMustChange(false);
+                  setError("");
+                  setPassword("");
+                }}
+              >
+                Back to Sign In
               </Button>
-            </form>
+            </div>
           ) : (
           <div className="flex flex-col gap-4">
             {samlAvailable && (
@@ -217,8 +213,9 @@ export default function LoginPage() {
                 )}
 
                 <div className="flex flex-col gap-2">
-                  <label className="text-sm font-medium">Password</label>
+                  <label htmlFor={passwordInputId} className="text-sm font-medium">Password</label>
                   <Input
+                    id={passwordInputId}
                     type="password"
                     placeholder="Enter password"
                     value={password}
@@ -226,7 +223,7 @@ export default function LoginPage() {
                     required
                     autoFocus={!oidcAvailable}
                   />
-                  {error && <p className="text-xs text-red-500">{error}</p>}
+                  {error && <p role="alert" className="text-xs text-red-500">{error}</p>}
                   {retryAfter > 0 && (
                     <p className="text-xs text-amber-600 dark:text-amber-400">
                       Locked. Retry in <span className="font-mono">{retryAfter}s</span>.
@@ -259,7 +256,7 @@ export default function LoginPage() {
                 )}
               </form>
             ) : (
-              error && <p className="text-xs text-red-500">{error}</p>
+              error && <p role="alert" className="text-xs text-red-500">{error}</p>
             )}
           </div>
           )}

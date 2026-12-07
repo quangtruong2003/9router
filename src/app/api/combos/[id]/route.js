@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { getComboById, updateCombo, deleteCombo, getComboByName } from "@/lib/localDb";
 import { resetComboRotation } from "open-sse/services/combo.js";
+import { apiError, isNonEmptyString, parseJsonBody } from "@/lib/apiValidation";
 
 // Validate combo name: only a-z, A-Z, 0-9, -, _
 const VALID_NAME_REGEX = /^[a-zA-Z0-9_.\-]+$/;
@@ -26,27 +27,42 @@ export async function GET(request, { params }) {
 export async function PUT(request, { params }) {
   try {
     const { id } = await params;
-    const body = await request.json();
-    
+    const parsed = await parseJsonBody(request);
+    if (!parsed.ok) return parsed.response;
+    const body = { ...parsed.data };
+
     // Validate name format if provided
-    if (body.name) {
-      if (!VALID_NAME_REGEX.test(body.name)) {
-        return NextResponse.json({ error: "Name can only contain letters, numbers, -, _ and ." }, { status: 400 });
+    if (body.name !== undefined) {
+      if (!isNonEmptyString(body.name)) {
+        return apiError("Name must be a non-empty string", 400);
       }
-      
+      const trimmedName = body.name.trim();
+      if (!VALID_NAME_REGEX.test(trimmedName)) {
+        return apiError("Name can only contain letters, numbers, -, _ and .", 400);
+      }
+
       // Check if name already exists (exclude current combo)
-      const existing = await getComboByName(body.name);
+      const existing = await getComboByName(trimmedName);
       if (existing && existing.id !== id) {
-        return NextResponse.json({ error: "Combo name already exists" }, { status: 400 });
+        return apiError("Combo name already exists", 400);
       }
+      body.name = trimmedName;
     }
-    
+
+    // Validate models array if provided (allowing empty array [] for media-providers)
+    if (body.models !== undefined) {
+      if (!Array.isArray(body.models) || body.models.some((m) => !isNonEmptyString(m))) {
+        return apiError("models must be an array of non-empty strings", 400);
+      }
+      body.models = body.models.map((m) => m.trim());
+    }
+
     // Capture previous name to invalidate rotation state on rename
     const prev = await getComboById(id);
     const combo = await updateCombo(id, body);
-    
+
     if (!combo) {
-      return NextResponse.json({ error: "Combo not found" }, { status: 404 });
+      return apiError("Combo not found", 404);
     }
 
     // Invalidate rotation state (models/strategy/name may have changed)
@@ -56,7 +72,7 @@ export async function PUT(request, { params }) {
     return NextResponse.json(combo);
   } catch (error) {
     console.log("Error updating combo:", error);
-    return NextResponse.json({ error: "Failed to update combo" }, { status: 500 });
+    return apiError("Failed to update combo", 500);
   }
 }
 

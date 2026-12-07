@@ -1,7 +1,7 @@
 "use client";
 
-import { useEffect, useMemo, useState, memo } from "react";
-import { usePathname } from "next/navigation";
+import { Suspense, useCallback, useEffect, useMemo, useState, memo } from "react";
+import { usePathname, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import PropTypes from "prop-types";
 import ProviderIcon from "@/shared/components/ProviderIcon";
@@ -42,7 +42,7 @@ async function fetchAuthStatusOnce() {
   return inFlightAuthPromise;
 }
 
-const getPageInfo = (pathname) => {
+const getPageInfo = (pathname, usageTab = "") => {
   if (!pathname) return { title: "", description: "", breadcrumbs: [] };
 
   const mediaComboMatch = pathname.match(/\/media-providers\/combo\/([^/]+)$/);
@@ -142,8 +142,15 @@ const getPageInfo = (pathname) => {
     return { title: "Providers", description: "Manage your AI provider connections", icon: "dns", breadcrumbs: [] };
   if (pathname.includes("/combos"))
     return { title: "Combos", description: "Model combos with fallback", icon: "layers", breadcrumbs: [] };
-  if (pathname.includes("/usage"))
+  if (pathname.includes("/usage")) {
+    if (usageTab === "logs") {
+      return { title: "Live Request Logs", description: "Realtime request history stream", icon: "receipt_long", breadcrumbs: [] };
+    }
+    if (usageTab === "details") {
+      return { title: "Request Details", description: "Inspect per-request latency, tokens & status", icon: "manage_search", breadcrumbs: [] };
+    }
     return { title: "Usage & Analytics", description: "Monitor API usage, tokens, and request traces", icon: "bar_chart", breadcrumbs: [] };
+  }
   if (pathname.includes("/auth-files"))
     return { title: "Auth Files", description: "Map provider credentials stored in the local database", icon: "vpn_key", breadcrumbs: [] };
   if (pathname.includes("/quota"))
@@ -177,14 +184,28 @@ const getPageInfo = (pathname) => {
   return { title: "", description: "", breadcrumbs: [] };
 };
 
+function UsageTabSync({ onTabChange }) {
+  const searchParams = useSearchParams();
+  const tab = searchParams.get("tab") || "";
+  useEffect(() => {
+    onTabChange(tab);
+  }, [tab, onTabChange]);
+  return null;
+}
+
 const Header = memo(function Header({ onMenuClick, showMenuButton = false }) {
   const pathname = usePathname();
   const pendingPathname = useNavigationStore((s) => s.pendingPathname);
   const displayPath = pendingPathname || pathname;
   const [authInfo, setAuthInfo] = useState(() => cachedAuthStatus || { displayName: "", loginMethod: "" });
   const [donateOpen, setDonateOpen] = useState(false);
+  const [usageTab, setUsageTab] = useState("");
+  const handleUsageTabChange = useCallback((tab) => setUsageTab(tab), []);
 
-  const pageInfo = useMemo(() => getPageInfo(displayPath), [displayPath]);
+  const pageInfo = useMemo(
+    () => getPageInfo(displayPath, displayPath?.includes("/usage") && !pendingPathname ? usageTab : ""),
+    [displayPath, pendingPathname, usageTab]
+  );
   const { title, description, icon, breadcrumbs } = pageInfo;
 
   useEffect(() => {
@@ -210,7 +231,10 @@ const Header = memo(function Header({ onMenuClick, showMenuButton = false }) {
   };
 
   return (
-    <header className="shrink-0 flex flex-col gap-2 px-4 lg:px-8 pt-[calc(env(safe-area-inset-top)+0.625rem)] pb-2.5 border-b border-border-subtle bg-surface/75 backdrop-blur-xl lg:bg-bg/80 z-20">
+    <header className="shrink-0 flex flex-col gap-2 px-4 lg:px-8 pt-[calc(env(safe-area-inset-top)+0.625rem)] pb-2.5 border-b border-border-subtle bg-surface/75 backdrop-blur-xl lg:bg-bg/80 z-20 overflow-x-clip min-w-0">
+      <Suspense fallback={null}>
+        <UsageTabSync onTabChange={handleUsageTabChange} />
+      </Suspense>
       <div className="flex items-center justify-between gap-2 sm:gap-3 min-w-0">
         {/* Optional mobile drawer trigger (hidden when bottom nav handles navigation) */}
         {showMenuButton && onMenuClick && (

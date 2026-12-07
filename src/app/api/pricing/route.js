@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { getPricing, updatePricing, resetPricing, resetAllPricing } from "@/lib/localDb.js";
 import { getDefaultPricing } from "open-sse/providers/pricing.js";
+import { parseJsonBody, apiError } from "@/lib/apiValidation";
 
 /**
  * GET /api/pricing
@@ -26,15 +27,9 @@ export async function GET() {
  */
 export async function PATCH(request) {
   try {
-    const body = await request.json();
-
-    // Validate body structure
-    if (typeof body !== "object" || body === null) {
-      return NextResponse.json(
-        { error: "Invalid pricing data format" },
-        { status: 400 }
-      );
-    }
+    const parsed = await parseJsonBody(request);
+    if (!parsed.ok) return parsed.response;
+    const body = parsed.data;
 
     // Validate pricing structure
     for (const [provider, models] of Object.entries(body)) {
@@ -76,10 +71,7 @@ export async function PATCH(request) {
     return NextResponse.json(updatedPricing);
   } catch (error) {
     console.error("Error updating pricing:", error);
-    return NextResponse.json(
-      { error: "Failed to update pricing" },
-      { status: 500 }
-    );
+    return apiError("Failed to update pricing", 500);
   }
 }
 

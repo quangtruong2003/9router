@@ -184,16 +184,20 @@ export default function ConnectionRow({ connection, proxyPools, isOAuth, isFirst
         {/* Priority arrows */}
         <div className="flex shrink-0 flex-col">
           <button
+            type="button"
             onClick={onMoveUp}
             disabled={isFirst}
-            className={`p-0.5 rounded ${isFirst ? "text-text-muted/30 cursor-not-allowed" : "hover:bg-sidebar text-text-muted hover:text-primary"}`}
+            aria-label="Move connection up"
+            className={`flex items-center justify-center min-h-[44px] min-w-[44px] sm:min-h-0 sm:min-w-0 p-0.5 rounded ${isFirst ? "text-text-muted/30 cursor-not-allowed" : "hover:bg-sidebar text-text-muted hover:text-primary"}`}
           >
             <span className="material-symbols-outlined text-sm">keyboard_arrow_up</span>
           </button>
           <button
+            type="button"
             onClick={onMoveDown}
             disabled={isLast}
-            className={`p-0.5 rounded ${isLast ? "text-text-muted/30 cursor-not-allowed" : "hover:bg-sidebar text-text-muted hover:text-primary"}`}
+            aria-label="Move connection down"
+            className={`flex items-center justify-center min-h-[44px] min-w-[44px] sm:min-h-0 sm:min-w-0 p-0.5 rounded ${isLast ? "text-text-muted/30 cursor-not-allowed" : "hover:bg-sidebar text-text-muted hover:text-primary"}`}
           >
             <span className="material-symbols-outlined text-sm">keyboard_arrow_down</span>
           </button>
@@ -227,7 +231,7 @@ export default function ConnectionRow({ connection, proxyPools, isOAuth, isFirst
                     onClick={onClearCooldown}
                     disabled={clearingCooldown}
                     title="Clear cooldown immediately"
-                    className="rounded border border-amber-500/35 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-amber-600 hover:bg-amber-500/20 dark:text-amber-400 transition-colors disabled:opacity-50"
+                    className="min-h-[44px] sm:min-h-0 rounded border border-amber-500/35 bg-amber-500/10 px-2.5 sm:px-1.5 py-0.5 text-[10px] font-semibold text-amber-600 hover:bg-amber-500/20 dark:text-amber-400 transition-colors disabled:opacity-50"
                   >
                     {clearingCooldown ? "..." : "Clear"}
                   </button>
@@ -276,7 +280,8 @@ export default function ConnectionRow({ connection, proxyPools, isOAuth, isFirst
               onClick={onTest}
               disabled={isTesting}
               title="Test this connection"
-              className="flex flex-col items-center rounded px-2 py-1 text-text-muted hover:bg-black/5 hover:text-primary dark:hover:bg-white/5 transition-colors disabled:opacity-50"
+              aria-label="Test this connection"
+              className="flex min-h-[44px] min-w-[44px] sm:min-h-0 sm:min-w-0 flex-col items-center justify-center rounded px-2 py-1 text-text-muted hover:bg-black/5 hover:text-primary dark:hover:bg-white/5 transition-colors disabled:opacity-50"
             >
               <span aria-hidden="true" className={`material-symbols-outlined text-[18px] ${isTesting ? "animate-spin text-primary" : ""}`}>
                 {isTesting ? "progress_activity" : "science"}
@@ -288,9 +293,11 @@ export default function ConnectionRow({ connection, proxyPools, isOAuth, isFirst
           {(proxyPools || []).length > 0 && (
             <div>
               <button
+                type="button"
                 ref={proxyBtnRef}
                 onClick={toggleProxyDropdown}
-                className={`flex w-full flex-col items-center rounded px-2 py-1 transition-colors hover:bg-black/5 dark:hover:bg-white/5 ${hasAnyProxy ? "text-primary" : "text-text-muted hover:text-primary"}`}
+                aria-label="Configure proxy pool"
+                className={`flex min-h-[44px] min-w-[44px] sm:min-h-0 sm:min-w-0 w-full flex-col items-center justify-center rounded px-2 py-1 transition-colors hover:bg-black/5 dark:hover:bg-white/5 ${hasAnyProxy ? "text-primary" : "text-text-muted hover:text-primary"}`}
                 disabled={updatingProxy}
               >
                 <span className="material-symbols-outlined text-[18px]">
@@ -305,16 +312,18 @@ export default function ConnectionRow({ connection, proxyPools, isOAuth, isFirst
                   className="z-50 max-w-[78vw] min-w-[160px] overflow-y-auto rounded-lg border border-border bg-bg py-1 shadow-lg"
                 >
                   <button
+                    type="button"
                     onClick={() => handleSelectProxy("__none__")}
-                    className={`w-full text-left px-3 py-1.5 text-sm hover:bg-black/5 dark:hover:bg-white/5 ${!boundProxyPoolId ? "text-primary font-medium" : "text-text-main"}`}
+                    className={`w-full min-h-[44px] sm:min-h-0 text-left px-3 py-1.5 text-sm hover:bg-black/5 dark:hover:bg-white/5 ${!boundProxyPoolId ? "text-primary font-medium" : "text-text-main"}`}
                   >
                     None
                   </button>
                   {(proxyPools || []).map((pool) => (
                     <button
+                      type="button"
                       key={pool.id}
                       onClick={() => handleSelectProxy(pool.id)}
-                      className={`w-full text-left px-3 py-1.5 text-sm hover:bg-black/5 dark:hover:bg-white/5 ${boundProxyPoolId === pool.id ? "text-primary font-medium" : "text-text-main"}`}
+                      className={`w-full min-h-[44px] sm:min-h-0 text-left px-3 py-1.5 text-sm hover:bg-black/5 dark:hover:bg-white/5 ${boundProxyPoolId === pool.id ? "text-primary font-medium" : "text-text-main"}`}
                     >
                       {pool.name}
                     </button>
@@ -327,19 +336,31 @@ export default function ConnectionRow({ connection, proxyPools, isOAuth, isFirst
           {autoPing && (
             <Tooltip text={autoPingTooltip}>
               <button
+                type="button"
                 onClick={autoPing.onConfigure}
-                className={`flex w-full flex-col items-center rounded px-2 py-1 transition-colors hover:bg-black/5 dark:hover:bg-white/5 ${autoPing.isActive ? "text-primary" : "text-text-muted hover:text-primary"}`}
+                aria-label="Configure auto-ping"
+                className={`flex min-h-[44px] min-w-[44px] sm:min-h-0 sm:min-w-0 w-full flex-col items-center justify-center rounded px-2 py-1 transition-colors hover:bg-black/5 dark:hover:bg-white/5 ${autoPing.isActive ? "text-primary" : "text-text-muted hover:text-primary"}`}
               >
                 <span className="material-symbols-outlined text-[18px]">bolt</span>
                 <span className="text-[10px] leading-tight">Auto-ping</span>
               </button>
             </Tooltip>
           )}
-          <button onClick={onEdit} className="flex flex-col items-center rounded px-2 py-1 text-text-muted hover:bg-black/5 hover:text-primary dark:hover:bg-white/5">
+          <button
+            type="button"
+            onClick={onEdit}
+            aria-label="Edit connection"
+            className="flex min-h-[44px] min-w-[44px] sm:min-h-0 sm:min-w-0 flex-col items-center justify-center rounded px-2 py-1 text-text-muted hover:bg-black/5 hover:text-primary dark:hover:bg-white/5"
+          >
             <span className="material-symbols-outlined text-[18px]">edit</span>
             <span className="text-[10px] leading-tight">Edit</span>
           </button>
-          <button onClick={onDelete} className="flex flex-col items-center rounded px-2 py-1 text-red-500 hover:bg-red-500/10">
+          <button
+            type="button"
+            onClick={onDelete}
+            aria-label="Delete connection"
+            className="flex min-h-[44px] min-w-[44px] sm:min-h-0 sm:min-w-0 flex-col items-center justify-center rounded px-2 py-1 text-red-500 hover:bg-red-500/10"
+          >
             <span className="material-symbols-outlined text-[18px]">delete</span>
             <span className="text-[10px] leading-tight">Delete</span>
           </button>

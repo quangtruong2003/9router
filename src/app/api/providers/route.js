@@ -10,6 +10,7 @@ import { APIKEY_PROVIDERS } from "@/shared/constants/config";
 import { AI_PROVIDERS, FREE_TIER_PROVIDERS, WEB_COOKIE_PROVIDERS, isOpenAICompatibleProvider, isAnthropicCompatibleProvider, isCustomEmbeddingProvider } from "@/shared/constants/providers";
 import { normalizeProviderId, normalizeProviderSpecificData } from "@/lib/providerNormalization";
 import { toProviderConnectionResponse } from "@/lib/providerConnectionResponse";
+import { apiError, isNonEmptyString, isValidProxyUrl, parseJsonBody } from "@/lib/apiValidation";
 
 export const dynamic = "force-dynamic";
 
@@ -20,6 +21,9 @@ function normalizeProxyConfig(body = {}) {
 
   if (enabled && !url) {
     return { error: "Connection proxy URL is required when connection proxy is enabled" };
+  }
+  if (enabled && !isValidProxyUrl(url)) {
+    return { error: "Invalid connection proxy URL" };
   }
 
   return {
@@ -83,17 +87,31 @@ export async function GET() {
 // POST /api/providers - Create new connection (API Key only, OAuth via separate flow)
 export async function POST(request) {
   try {
-    const body = await request.json();
+    const parsed = await parseJsonBody(request);
+    if (!parsed.ok) return parsed.response;
+    const body = parsed.data;
+    if (!isNonEmptyString(body.provider)) {
+      return apiError("Invalid provider", 400);
+    }
     const provider = normalizeProviderId(body.provider);
     const { apiKey, name, displayName, priority, globalPriority, defaultModel, testStatus } = body;
+    if (apiKey !== undefined && apiKey !== null && typeof apiKey !== "string") {
+      return apiError("API key must be a string", 400);
+    }
+    if (priority !== undefined && priority !== null && !Number.isFinite(Number(priority))) {
+      return apiError("Invalid priority", 400);
+    }
+    if (body.providerSpecificData !== undefined && body.providerSpecificData !== null && (typeof body.providerSpecificData !== "object" || Array.isArray(body.providerSpecificData))) {
+      return apiError("Invalid providerSpecificData", 400);
+    }
     const proxyConfig = normalizeProxyConfig(body);
     if (proxyConfig.error) {
-      return NextResponse.json({ error: proxyConfig.error }, { status: 400 });
+      return apiError(proxyConfig.error, 400);
     }
 
     const proxyPoolResult = await normalizeProxyPoolId(body.proxyPoolId);
     if (proxyPoolResult.error) {
-      return NextResponse.json({ error: proxyPoolResult.error }, { status: 400 });
+      return apiError(proxyPoolResult.error, 400);
     }
     const proxyPoolId = proxyPoolResult.proxyPoolId;
 
@@ -121,9 +139,9 @@ export async function POST(request) {
     if (!apiKey && provider !== "ollama-local" && !hasApiKeySubstitute) {
       return NextResponse.json({ error: `${isWebCookieProvider ? "Cookie value" : "API Key"} is required` }, { status: 400 });
     }
-    const connectionName = name || displayName || AI_PROVIDERS[provider]?.name;
+    const connectionName = (isNonEmptyString(name) ? name.trim() : null) || (isNonEmptyString(displayName) ? displayName.trim() : null) || AI_PROVIDERS[provider]?.name;
     if (!connectionName) {
-      return NextResponse.json({ error: "Name is required" }, { status: 400 });
+      return apiError("Name is required", 400);
     }
 
     let providerSpecificData = normalizeProviderSpecificData(provider, body, body.providerSpecificData);
@@ -202,6 +220,6 @@ export async function POST(request) {
       );
     }
     console.log("Error creating provider:", error);
-    return NextResponse.json({ error: "Failed to create provider" }, { status: 500 });
+    return apiError("Failed to create provider", 500);
   }
 }

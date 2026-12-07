@@ -38,6 +38,7 @@ function normalizeFormData(data = {}) {
 export default function ProxyPoolsPage() {
   const [proxyPools, setProxyPools] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [fetchError, setFetchError] = useState("");
   const [showFormModal, setShowFormModal] = useState(false);
   const [showBatchImportModal, setShowBatchImportModal] = useState(false);
   const [showVercelModal, setShowVercelModal] = useState(false);
@@ -88,42 +89,56 @@ export default function ProxyPoolsPage() {
     };
   }, [showRelayMenu]);
 
-  const fetchProxyPools = useCallback(async () => {
+  const fetchProxyPools = useCallback(async (signal = undefined) => {
     try {
-      const res = await fetch("/api/proxy-pools?includeUsage=true", { cache: "no-store" });
-      const data = await res.json();
-      if (res.ok) {
-        const pools = data.proxyPools || [];
-        setProxyPools(pools);
-        setSelectedIds((prev) => prev.filter((id) => pools.some((p) => p.id === id)));
+      const res = await fetch("/api/proxy-pools?includeUsage=true", {
+        cache: "no-store",
+        ...(signal ? { signal } : {}),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data?.error || `Failed to load proxy pools (HTTP ${res.status})`);
       }
+      if (signal?.aborted) return;
+      const pools = data.proxyPools || [];
+      setProxyPools(pools);
+      setSelectedIds((prev) => prev.filter((id) => pools.some((p) => p.id === id)));
+      setFetchError("");
     } catch (error) {
+      if (error?.name === "AbortError" || signal?.aborted) return;
       console.log("Error fetching proxy pools:", error);
+      setFetchError(error?.message || "Failed to load proxy pools");
     } finally {
-      setLoading(false);
+      if (!signal?.aborted) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    let cancelled = false;
+    const controller = new AbortController();
     (async () => {
       try {
-        const res = await fetch("/api/proxy-pools?includeUsage=true", { cache: "no-store" });
-        const data = await res.json();
-        if (!cancelled && res.ok) {
-          const pools = data.proxyPools || [];
-          setProxyPools(pools);
-          setSelectedIds((prev) => prev.filter((id) => pools.some((p) => p.id === id)));
+        const res = await fetch("/api/proxy-pools?includeUsage=true", {
+          cache: "no-store",
+          signal: controller.signal,
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new Error(data?.error || `Failed to load proxy pools (HTTP ${res.status})`);
         }
+        if (controller.signal.aborted) return;
+        const pools = data.proxyPools || [];
+        setProxyPools(pools);
+        setSelectedIds((prev) => prev.filter((id) => pools.some((p) => p.id === id)));
+        setFetchError("");
       } catch (error) {
+        if (error?.name === "AbortError" || controller.signal.aborted) return;
         console.log("Error fetching proxy pools:", error);
+        setFetchError(error?.message || "Failed to load proxy pools");
       } finally {
-        if (!cancelled) setLoading(false);
+        if (!controller.signal.aborted) setLoading(false);
       }
     })();
-    return () => {
-      cancelled = true;
-    };
+    return () => controller.abort();
   }, []);
 
   const resetForm = () => {
@@ -172,11 +187,12 @@ export default function ProxyPoolsPage() {
         closeFormModal();
         notify.success(editingProxyPool ? "Proxy pool updated" : "Proxy pool created");
       } else {
-        const data = await res.json();
+        const data = await res.json().catch(() => ({}));
         notify.error(data.error || "Failed to save proxy pool");
       }
     } catch (error) {
       console.log("Error saving proxy pool:", error);
+      notify.error("Failed to save proxy pool");
     } finally {
       setSaving(false);
     }
@@ -241,12 +257,14 @@ export default function ProxyPoolsPage() {
         body: JSON.stringify({ isActive: next }),
       });
       if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
         setProxyPools((prev) => prev.map((p) => p.id === pool.id ? { ...p, isActive: pool.isActive } : p));
-        notify.error("Failed to update active state");
+        notify.error(data.error || "Failed to update active state");
       }
     } catch (error) {
       console.log("Error toggling active:", error);
       setProxyPools((prev) => prev.map((p) => p.id === pool.id ? { ...p, isActive: pool.isActive } : p));
+      notify.error("Failed to update active state");
     }
   };
 
@@ -841,7 +859,14 @@ export default function ProxyPoolsPage() {
           </div>
         )}
 
-        {proxyPools.length === 0 ? (
+        {fetchError ? (
+          <div role="alert" className="flex flex-col items-center justify-center gap-3 py-10 text-center">
+            <p className="text-sm font-medium text-red-500">{fetchError}</p>
+            <Button size="sm" variant="secondary" icon="refresh" onClick={() => { setLoading(true); fetchProxyPools(); }}>
+              Retry
+            </Button>
+          </div>
+        ) : proxyPools.length === 0 ? (
           <div className="text-center py-10">
             <p className="text-text-main font-medium mb-1">No proxy pool entries yet</p>
             <p className="text-sm text-text-muted mb-4">
@@ -954,12 +979,13 @@ export default function ProxyPoolsPage() {
       >
         <div className="flex flex-col gap-4">
           <div>
-            <label className="text-sm font-medium text-text-main mb-1 block">Paste Proxy List (One per line)</label>
+            <label htmlFor="proxy-batch-import" className="text-sm font-medium text-text-main mb-1 block">Paste Proxy List (One per line)</label>
             <textarea
+              id="proxy-batch-import"
               value={batchImportText}
               onChange={(e) => setBatchImportText(e.target.value)}
               placeholder={"http://user:pass@127.0.0.1:7897\n127.0.0.1:7897:user:pass"}
-              className="w-full min-h-[180px] py-2 px-3 text-sm text-text-main bg-white dark:bg-white/5 border border-black/10 dark:border-white/10 rounded-md focus:ring-1 focus:ring-primary/30 focus:border-primary/50 focus:outline-none transition-[border-color,box-shadow] duration-[140ms]"
+              className="w-full min-h-[180px] py-2 px-3 text-base sm:text-sm text-text-main bg-white dark:bg-white/5 border border-black/10 dark:border-white/10 rounded-md focus:ring-1 focus:ring-primary/30 focus:border-primary/50 focus:outline-none transition-[border-color,box-shadow] duration-[140ms]"
             />
             <p className="text-xs text-text-muted mt-1">
               Supported formats: protocol://user:pass@host:port, host:port:user:pass
@@ -1214,7 +1240,14 @@ export default function ProxyPoolsPage() {
         title={editingProxyPool ? "Edit Proxy Pool" : "Add Proxy Pool"}
         onClose={closeFormModal}
       >
-        <div className="flex flex-col gap-4">
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!formData.name.trim() || !formData.proxyUrl.trim() || saving) return;
+            handleSave();
+          }}
+          className="flex flex-col gap-4"
+        >
           <Input
             label="Name"
             value={formData.name}
@@ -1261,17 +1294,17 @@ export default function ProxyPoolsPage() {
 
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
             <Button
+              type="submit"
               fullWidth
-              onClick={handleSave}
               disabled={!formData.name.trim() || !formData.proxyUrl.trim() || saving}
             >
               {saving ? "Saving..." : "Save"}
             </Button>
-            <Button fullWidth variant="ghost" onClick={closeFormModal} disabled={saving}>
+            <Button type="button" fullWidth variant="ghost" onClick={closeFormModal} disabled={saving}>
               Cancel
             </Button>
           </div>
-        </div>
+        </form>
       </Modal>
 
       {/* Confirm Modal */}

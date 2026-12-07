@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { getSettings, updateSettings } from "@/lib/localDb";
 import { applyOutboundProxyEnv } from "@/lib/network/outboundProxy";
 import { resetComboRotation } from "open-sse/services/combo.js";
+import { parseJsonBody, apiError, isNonEmptyString } from "@/lib/apiValidation";
 import bcrypt from "bcryptjs";
 
 export const dynamic = "force-dynamic";
@@ -31,19 +32,28 @@ export async function GET() {
     }, { headers: SETTINGS_RESPONSE_HEADERS });
   } catch (error) {
     console.log("Error getting settings:", error);
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    return apiError("Failed to fetch settings", 500);
   }
 }
 
 export async function PATCH(request) {
   try {
-    const body = await request.json();
+    const parsed = await parseJsonBody(request);
+    if (!parsed.ok) return parsed.response;
+    const body = { ...parsed.data };
 
     // Strip protected secrets before any internal handling sets them
     for (const key of PROTECTED_SETTING_KEYS) delete body[key];
 
-    // If updating password, hash it
-    if (body.newPassword) {
+    // If updating password, validate and hash it
+    if (Object.prototype.hasOwnProperty.call(body, "newPassword") && body.newPassword !== undefined) {
+      if (!isNonEmptyString(body.newPassword)) {
+        return apiError("New password must be a non-empty string", 400);
+      }
+      if (body.currentPassword !== undefined && typeof body.currentPassword !== "string") {
+        return apiError("Invalid current password", 400);
+      }
+
       const settings = await getSettings();
       const currentHash = settings.password;
 
@@ -113,6 +123,6 @@ export async function PATCH(request) {
     return NextResponse.json(safeSettings, { headers: SETTINGS_RESPONSE_HEADERS });
   } catch (error) {
     console.log("Error updating settings:", error);
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    return apiError("Failed to update settings", 500);
   }
 }

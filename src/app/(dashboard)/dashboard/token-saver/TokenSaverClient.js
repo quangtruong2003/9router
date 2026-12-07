@@ -5,6 +5,7 @@ import { Card, Button, Input, Modal, Toggle, ConfirmModal, SegmentedControl } fr
 import { useCopyToClipboard } from "@/shared/hooks/useCopyToClipboard";
 import { getCurrentLocale, onLocaleChange } from "@/i18n/runtime";
 import useSettingsStore from "@/store/settingsStore";
+import { notify } from "@/store/notificationStore";
 import {
   WENYAN_LOCALES,
   CAVEMAN_LEVELS,
@@ -65,11 +66,16 @@ export default function TokenSaverClient() {
   const locale = useSyncExternalStore(onLocaleChange, getCurrentLocale, () => "en");
   const { copied, copy } = useCopyToClipboard();
 
-  const patchSetting = useCallback(async (patch) => {
+  const patchSetting = useCallback(async (patch, onRollback = undefined) => {
     try {
-      await useSettingsStore.getState().patchSettings(patch);
+      const updated = await useSettingsStore.getState().patchSettings(patch);
+      if (!updated) throw new Error("Failed to save setting");
+      return true;
     } catch (error) {
       console.log("Error updating setting:", error);
+      onRollback?.();
+      notify.error("Failed to save setting");
+      return false;
     }
   }, []);
 
@@ -94,21 +100,27 @@ export default function TokenSaverClient() {
   }, [isWenyanLocale, cavemanLevel, patchSetting]);
 
   const handleRtkEnabled = async (value) => {
+    const prev = rtkEnabled;
     setRtkEnabledState(value);
-    const updated = await useSettingsStore.getState().patchSettings({ rtkEnabled: value });
-    if (!updated) setRtkEnabledState(!value);
+    await patchSetting({ rtkEnabled: value }, () => setRtkEnabledState(prev));
   };
 
   const handleCavemanEnabled = (value) => {
+    const prev = cavemanEnabled;
     setCavemanEnabled(value);
-    patchSetting({ cavemanEnabled: value });
+    patchSetting({ cavemanEnabled: value }, () => setCavemanEnabled(prev));
   };
 
   const handleHeadroomEnabled = (value) => {
+    const prevEnabled = headroomEnabled;
+    const prevUrl = headroomUrl;
     const nextUrl = headroomUrl.trim() || "http://localhost:8787";
     setHeadroomUrl(nextUrl);
     setHeadroomEnabled(value);
-    patchSetting({ headroomEnabled: value, headroomUrl: nextUrl });
+    patchSetting({ headroomEnabled: value, headroomUrl: nextUrl }, () => {
+      setHeadroomEnabled(prevEnabled);
+      setHeadroomUrl(prevUrl);
+    });
   };
 
   const handleHeadroomUrlBlur = async () => {
@@ -192,10 +204,16 @@ export default function TokenSaverClient() {
   }, [refreshHeadroomStatus]);
 
   const handleHeadroomStop = useCallback(async () => {
+    setHeadroomActionError("");
     setHeadroomActionLoading(true);
     try {
-      await fetch("/api/headroom/stop", { method: "POST" });
+      const res = await fetch("/api/headroom/stop", { method: "POST" });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || "Failed to stop proxy");
       await refreshHeadroomStatus();
+    } catch (e) {
+      setHeadroomActionError(e.message);
+      notify.error(e.message);
     } finally {
       setHeadroomActionLoading(false);
     }
@@ -315,11 +333,16 @@ export default function TokenSaverClient() {
   // the new --code-aware / --disable-kompress flags take effect.
   const toggleExtraActive = useCallback(async (extra, value) => {
     setExtrasActionError("");
+    const prevCode = codeAware;
+    const prevKompress = kompress;
     if (extra === "code") setCodeAware(value);
     if (extra === "ml") setKompress(value);
     const key = extra === "code" ? "headroomCodeAware" : "headroomKompress";
-    await patchSetting({ [key]: value });
-    if (!headroomStatus.running) return;
+    const ok = await patchSetting({ [key]: value }, () => {
+      if (extra === "code") setCodeAware(prevCode);
+      if (extra === "ml") setKompress(prevKompress);
+    });
+    if (!ok || !headroomStatus.running) return;
     setRestartingProxy(true);
     try {
       const res = await fetch("/api/headroom/restart", { method: "POST" });
@@ -331,26 +354,30 @@ export default function TokenSaverClient() {
     } finally {
       setRestartingProxy(false);
     }
-  }, [headroomStatus.running, patchSetting, refreshHeadroomStatus]);
+  }, [codeAware, kompress, headroomStatus.running, patchSetting, refreshHeadroomStatus]);
 
   const handleCavemanLevel = (level) => {
+    const prev = cavemanLevel;
     setCavemanLevel(level);
-    patchSetting({ cavemanLevel: level });
+    patchSetting({ cavemanLevel: level }, () => setCavemanLevel(prev));
   };
 
   const handlePonytailEnabled = (value) => {
+    const prev = ponytailEnabled;
     setPonytailEnabled(value);
-    patchSetting({ ponytailEnabled: value });
+    patchSetting({ ponytailEnabled: value }, () => setPonytailEnabled(prev));
   };
 
   const handlePonytailLevel = (level) => {
+    const prev = ponytailLevel;
     setPonytailLevel(level);
-    patchSetting({ ponytailLevel: level });
+    patchSetting({ ponytailLevel: level }, () => setPonytailLevel(prev));
   };
 
   const handleCustomPromptEnabled = (value) => {
+    const prev = customPromptEnabled;
     setCustomPromptEnabled(value);
-    patchSetting({ customPromptEnabled: value });
+    patchSetting({ customPromptEnabled: value }, () => setCustomPromptEnabled(prev));
   };
 
   const handleCustomPromptBlur = () => {
@@ -358,8 +385,9 @@ export default function TokenSaverClient() {
   };
 
   const handleReaAllowEnabled = (value) => {
+    const prev = reaAllowEnabled;
     setReaAllowEnabled(value);
-    patchSetting({ reaAllowEnabled: value });
+    patchSetting({ reaAllowEnabled: value }, () => setReaAllowEnabled(prev));
   };
 
   const refreshPxpipeStatus = useCallback(async () => {
@@ -405,21 +433,24 @@ export default function TokenSaverClient() {
   );
 
   const handlePxpipeEnabled = (value) => {
+    const prev = pxpipeEnabled;
     setPxpipeEnabled(value);
-    patchSetting({ pxpipeEnabled: value });
+    patchSetting({ pxpipeEnabled: value }, () => setPxpipeEnabled(prev));
   };
 
   const handlePxpipeMinCharsBlur = () => {
+    const prev = pxpipeMinChars;
     const next = Math.max(0, Number(pxpipeMinChars) || 25000);
     setPxpipeMinChars(next);
-    patchSetting({ pxpipeMinChars: next });
+    patchSetting({ pxpipeMinChars: next }, () => setPxpipeMinChars(prev));
   };
 
   const handleHeadroomTimeoutBlur = () => {
+    const prev = headroomTimeoutMs;
     const raw = Math.round(Number(headroomTimeoutMs));
     const next = Number.isFinite(raw) && raw > 0 ? raw : 3000;
     setHeadroomTimeoutMs(next);
-    patchSetting({ headroomTimeoutMs: next });
+    patchSetting({ headroomTimeoutMs: next }, () => setHeadroomTimeoutMs(prev));
   };
 
   useEffect(() => {
@@ -597,7 +628,7 @@ export default function TokenSaverClient() {
                           type="button"
                           onClick={() => handleRemoveExtra(extra)}
                           disabled={removingExtra === extra}
-                          className="ml-1 min-h-[32px] sm:min-h-0 text-error underline hover:opacity-80 disabled:opacity-50"
+                          className="ml-1 inline-flex min-h-[44px] sm:min-h-[32px] items-center px-1 text-error underline hover:opacity-80 disabled:opacity-50"
                           title={`Uninstall [${extra}]`}
                         >
                           {removingExtra === extra ? "Uninstalling…" : "Uninstall"}
@@ -609,7 +640,7 @@ export default function TokenSaverClient() {
                   return (
                     <label
                       key={extra}
-                      className={`flex items-center gap-1.5 text-xs min-h-[40px] sm:min-h-0 px-2.5 py-1.5 rounded-lg border cursor-pointer transition-colors ${
+                      className={`flex items-center gap-1.5 text-xs min-h-[44px] sm:min-h-0 px-2.5 py-1.5 rounded-lg border cursor-pointer transition-colors ${
                         pending
                           ? "border-primary bg-primary/10 text-primary"
                           : "border-border text-text-muted hover:bg-surface-2"

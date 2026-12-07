@@ -3,12 +3,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Badge, Button, Drawer, Modal } from "@/shared/components";
+import { Badge, Button, ConfirmModal, Drawer, Modal } from "@/shared/components";
 import { getModelsByProviderId } from "@/shared/constants/models";
 import { isAnthropicCompatibleProvider, isOpenAICompatibleProvider } from "@/shared/constants/providers";
 import { cn } from "@/shared/utils/cn";
 import { useNavigationStore } from "@/store/navigationStore";
+import { notify } from "@/store/notificationStore";
 import { getCachedPageData, setCachedPageData } from "@/store/pageDataCache";
+
+const MAX_ATTACHMENT_BYTES = 2 * 1024 * 1024;
+const MAX_TOTAL_ATTACHMENT_BYTES = 3 * 1024 * 1024;
 
 const STORAGE_KEYS = {
   sessions: "basic-chat.sessions",
@@ -191,6 +195,7 @@ export default function BasicChatPageClient() {
   const [modelQuery, setModelQuery] = useState("");
   const [mobileHistoryOpen, setMobileHistoryOpen] = useState(false);
   const [desktopHistoryCollapsed, setDesktopHistoryCollapsed] = useState(false);
+  const [deleteConfirmSession, setDeleteConfirmSession] = useState(null);
 
   const hydratedRef = useRef(false);
   const fileInputRef = useRef(null);
@@ -501,6 +506,14 @@ export default function BasicChatPageClient() {
     }
   };
 
+  const requestDeleteSession = (sessionOrId) => {
+    const target = typeof sessionOrId === "string"
+      ? sessions.find((s) => s.id === sessionOrId)
+      : sessionOrId;
+    if (!target) return;
+    setDeleteConfirmSession(target);
+  };
+
   const handleSelectModel = (modelId) => {
     const model = modelIndex.get(modelId);
     if (!model) return;
@@ -542,20 +555,45 @@ export default function BasicChatPageClient() {
 
   const handleAttachFiles = async (event) => {
     const files = Array.from(event.target.files || []);
-    const images = files.filter((file) => file.type.startsWith("image/"));
     event.target.value = "";
+    if (files.length === 0) return;
+
+    const images = files.filter((file) => file.type.startsWith("image/"));
+    if (images.length < files.length) {
+      notify.error("Only image files are supported.");
+    }
     if (images.length === 0) return;
 
-    const converted = await Promise.all(
-      images.map(async (file) => ({
-        id: createId(),
-        name: file.name,
-        type: file.type,
-        size: file.size,
-        dataUrl: await fileToDataUrl(file),
-      }))
-    );
-    setAttachments((prev) => [...prev, ...converted]);
+    let runningBytes = attachments.reduce((sum, item) => sum + (item.size || 0), 0);
+    const accepted = [];
+    for (const file of images) {
+      if (file.size > MAX_ATTACHMENT_BYTES) {
+        notify.error(`"${file.name}" exceeds the 2 MB image limit.`);
+        continue;
+      }
+      if (runningBytes + file.size > MAX_TOTAL_ATTACHMENT_BYTES) {
+        notify.error("Total attached images exceed the 3 MB limit.");
+        continue;
+      }
+      runningBytes += file.size;
+      accepted.push(file);
+    }
+    if (accepted.length === 0) return;
+
+    try {
+      const converted = await Promise.all(
+        accepted.map(async (file) => ({
+          id: createId(),
+          name: file.name,
+          type: file.type,
+          size: file.size,
+          dataUrl: await fileToDataUrl(file),
+        }))
+      );
+      setAttachments((prev) => [...prev, ...converted]);
+    } catch {
+      notify.error("Failed to read attached image.");
+    }
   };
 
   const removeAttachment = (attachmentId) => {
@@ -800,7 +838,7 @@ export default function BasicChatPageClient() {
               </button>
               <button
                 type="button"
-                onClick={() => handleDeleteSession(session.id)}
+                onClick={() => requestDeleteSession(session)}
                 aria-label={`Delete conversation ${session.title}`}
                 className="hover-reveal mr-1 flex size-11 sm:size-7 shrink-0 items-center justify-center rounded-lg text-text-muted hover:bg-red-500/10 hover:text-red-500 transition-colors duration-[120ms]"
               >
@@ -912,7 +950,7 @@ export default function BasicChatPageClient() {
                 variant="ghost"
                 size="sm"
                 icon="delete"
-                onClick={() => handleDeleteSession(effectiveSessionId)}
+                onClick={() => requestDeleteSession(effectiveSessionId)}
                 aria-label="Clear current chat"
               >
                 <span className="hidden sm:inline">Delete</span>
@@ -1205,6 +1243,20 @@ export default function BasicChatPageClient() {
           )}
         </div>
       </Modal>
+
+      <ConfirmModal
+        isOpen={Boolean(deleteConfirmSession)}
+        onClose={() => setDeleteConfirmSession(null)}
+        onConfirm={() => {
+          const targetId = deleteConfirmSession?.id;
+          setDeleteConfirmSession(null);
+          if (targetId) handleDeleteSession(targetId);
+        }}
+        title="Delete Conversation"
+        message={deleteConfirmSession ? `Delete "${deleteConfirmSession.title}"? This removes its local message history.` : ""}
+        confirmText="Delete"
+        variant="danger"
+      />
     </div>
   );
 }

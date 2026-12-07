@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { createProxyPool, getProviderConnections, getProxyPools } from "@/models";
+import { parseJsonBody, apiError, isNonEmptyString, isValidProxyUrl } from "@/lib/apiValidation";
 
 function toBoolean(value) {
   if (value === "true") return true;
@@ -10,19 +11,22 @@ function toBoolean(value) {
 const VALID_PROXY_TYPES = ["http", "vercel", "cloudflare", "deno", "netlify"];
 
 function normalizeProxyPoolInput(body = {}) {
-  const name = typeof body?.name === "string" ? body.name.trim() : "";
+  if (!isNonEmptyString(body?.name)) {
+    return { error: "Name is required" };
+  }
+  const name = body.name.trim();
   const proxyUrl = typeof body?.proxyUrl === "string" ? body.proxyUrl.trim() : "";
   const noProxy = typeof body?.noProxy === "string" ? body.noProxy.trim() : "";
   const isActive = body?.isActive === undefined ? true : body.isActive === true;
   const strictProxy = body?.strictProxy === true;
   const type = VALID_PROXY_TYPES.includes(body?.type) ? body.type : "http";
 
-  if (!name) {
-    return { error: "Name is required" };
-  }
-
   if (!proxyUrl) {
     return { error: "Proxy URL is required" };
+  }
+
+  if (!isValidProxyUrl(proxyUrl)) {
+    return { error: "Invalid proxy URL" };
   }
 
   return { name, proxyUrl, noProxy, isActive, strictProxy, type };
@@ -77,17 +81,19 @@ export async function GET(request) {
 // POST /api/proxy-pools - Create proxy pool
 export async function POST(request) {
   try {
-    const body = await request.json();
-    const normalized = normalizeProxyPoolInput(body);
+    const parsed = await parseJsonBody(request);
+    if (!parsed.ok) return parsed.response;
+
+    const normalized = normalizeProxyPoolInput(parsed.data);
 
     if (normalized.error) {
-      return NextResponse.json({ error: normalized.error }, { status: 400 });
+      return apiError(normalized.error, 400);
     }
 
     const proxyPool = await createProxyPool(normalized);
     return NextResponse.json({ proxyPool }, { status: 201 });
   } catch (error) {
     console.log("Error creating proxy pool:", error);
-    return NextResponse.json({ error: "Failed to create proxy pool" }, { status: 500 });
+    return apiError("Failed to create proxy pool", 500);
   }
 }

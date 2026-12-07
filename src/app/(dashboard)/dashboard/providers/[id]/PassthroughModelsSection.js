@@ -4,6 +4,7 @@ import { useState } from "react";
 import PropTypes from "prop-types";
 import { Button } from "@/shared/components";
 import { getProviderCustomModelRows } from "@/shared/utils/providerCustomModels";
+import { notify } from "@/store/notificationStore";
 
 function PassthroughModelRow({ modelId, fullModel, copied, onCopy, onDeleteAlias, onTest, testStatus, isTesting }) {
   const borderColor = testStatus === "ok"
@@ -34,8 +35,10 @@ function PassthroughModelRow({ modelId, fullModel, copied, onCopy, onDeleteAlias
         <code className="text-xs text-text-muted font-mono bg-sidebar px-1.5 py-0.5 rounded">{fullModel}</code>
           <div className="relative group/btn">
             <button
+              type="button"
               onClick={() => onCopy(fullModel, `model-${modelId}`)}
-              className="p-0.5 hover:bg-sidebar rounded text-text-muted hover:text-primary"
+              aria-label={`Copy ${fullModel}`}
+              className="flex min-h-[44px] min-w-[44px] sm:min-h-0 sm:min-w-0 items-center justify-center p-1 sm:p-0.5 hover:bg-sidebar rounded text-text-muted hover:text-primary"
             >
               <span className="material-symbols-outlined text-sm">
                 {copied === `model-${modelId}` ? "check" : "content_copy"}
@@ -48,9 +51,11 @@ function PassthroughModelRow({ modelId, fullModel, copied, onCopy, onDeleteAlias
           {onTest && (
             <div className="relative group/btn">
               <button
+                type="button"
                 onClick={onTest}
                 disabled={isTesting}
-                className="p-0.5 hover:bg-sidebar rounded text-text-muted hover:text-primary transition-colors"
+                aria-label={`Test ${fullModel}`}
+                className="flex min-h-[44px] min-w-[44px] sm:min-h-0 sm:min-w-0 items-center justify-center p-1 sm:p-0.5 hover:bg-sidebar rounded text-text-muted hover:text-primary transition-colors"
               >
                 <span className="material-symbols-outlined text-sm" style={isTesting ? { animation: "spin 1s linear infinite" } : undefined}>
                   {isTesting ? "progress_activity" : "science"}
@@ -66,8 +71,10 @@ function PassthroughModelRow({ modelId, fullModel, copied, onCopy, onDeleteAlias
 
       {/* Delete button */}
       <button
+        type="button"
         onClick={onDeleteAlias}
-        className="p-1 hover:bg-red-50 rounded text-red-500"
+        aria-label={`Remove ${modelId}`}
+        className="flex min-h-[44px] min-w-[44px] sm:min-h-0 sm:min-w-0 items-center justify-center p-1 hover:bg-red-50 dark:hover:bg-red-500/10 rounded text-red-500"
         title="Remove model"
       >
         <span className="material-symbols-outlined text-sm">delete</span>
@@ -103,16 +110,17 @@ export default function PassthroughModelsSection({ providerAlias, modelAliases, 
     const modelId = newModel.trim();
 
     if (allModels.some((model) => model.id === modelId)) {
-      alert("Model already exists for this provider.");
+      notify.warning("Model already exists for this provider.");
       return;
     }
 
     setAdding(true);
     try {
-      await onAddCustomModel(modelId);
-      setNewModel("");
+      const saved = await onAddCustomModel(modelId);
+      if (saved !== false) setNewModel("");
     } catch (error) {
       console.log("Error adding model:", error);
+      notify.error("Failed to add model");
     } finally {
       setAdding(false);
     }
@@ -135,7 +143,7 @@ export default function PassthroughModelsSection({ providerAlias, modelAliases, 
             onChange={(e) => setNewModel(e.target.value)}
             onKeyDown={(e) => e.key === "Enter" && handleAdd()}
             placeholder="anthropic/claude-3-opus"
-            className="w-full px-3 py-2 text-sm border border-border rounded-lg bg-background focus:outline-none focus:border-primary"
+            className="w-full px-3 py-2 text-base sm:text-sm border border-border rounded-lg bg-background focus:outline-none focus:border-primary"
           />
         </div>
         <Button size="sm" icon="add" onClick={handleAdd} disabled={!newModel.trim() || adding}>

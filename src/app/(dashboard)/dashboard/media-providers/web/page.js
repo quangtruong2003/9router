@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { Card, Badge, Button } from "@/shared/components";
+import { Card, Badge, Button, ProvidersGridSkeleton } from "@/shared/components";
 import ProviderIcon from "@/shared/components/ProviderIcon";
 import { AI_PROVIDERS, getProvidersByKind } from "@/shared/constants/providers";
 import { notify } from "@/store/notificationStore";
@@ -149,20 +149,39 @@ export default function WebProvidersPage() {
   const router = useRouter();
   const [connections, setConnections] = useState([]);
   const [combos, setCombos] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [reloadNonce, setReloadNonce] = useState(0);
 
-  const fetchAll = async () => {
-    try {
-      const [connsRes, combosRes] = await Promise.all([
-        fetch("/api/providers", { cache: "no-store" }),
-        fetch("/api/combos", { cache: "no-store" }),
-      ]);
-      if (connsRes.ok) setConnections((await connsRes.json()).connections || []);
-      if (combosRes.ok) setCombos((await combosRes.json()).combos || []);
-    } catch { /* noop */ }
-  };
-
-  // eslint-disable-next-line react-hooks/set-state-in-effect
-  useEffect(() => { fetchAll(); }, []);
+  useEffect(() => {
+    const controller = new AbortController();
+    Promise.all([
+      fetch("/api/providers", { cache: "no-store", signal: controller.signal }).then(async (r) => {
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(d?.error || `Failed to load providers (HTTP ${r.status})`);
+        return d;
+      }),
+      fetch("/api/combos", { cache: "no-store", signal: controller.signal }).then(async (r) => {
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(d?.error || `Failed to load combos (HTTP ${r.status})`);
+        return d;
+      }),
+    ])
+      .then(([connsData, combosData]) => {
+        if (controller.signal.aborted) return;
+        setError("");
+        setConnections(connsData?.connections || []);
+        setCombos(combosData?.combos || []);
+      })
+      .catch((err) => {
+        if (err?.name === "AbortError" || controller.signal.aborted) return;
+        setError(err?.message || "Failed to load web providers");
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false);
+      });
+    return () => controller.abort();
+  }, [reloadNonce]);
 
   const searchProviders = getProvidersByKind("webSearch");
   const fetchProviders = getProvidersByKind("webFetch");
@@ -176,37 +195,63 @@ export default function WebProvidersPage() {
     let i = 1;
     const existing = new Set(combos.map((c) => c.name));
     while (existing.has(name)) { name = `${base}-${i++}`; }
-    const res = await fetch("/api/combos", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name, models: [], kind }),
-    });
-    if (res.ok) {
-      const created = await res.json();
-      router.push(`/dashboard/media-providers/combo/${created.id}`);
-    } else {
-      const err = await res.json();
-      notify.error(err.error || "Failed to create combo");
+    try {
+      const res = await fetch("/api/combos", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name, models: [], kind }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        router.push(`/dashboard/media-providers/combo/${data.id}`);
+      } else {
+        notify.error(data.error || "Failed to create combo");
+      }
+    } catch {
+      notify.error("Failed to create combo");
     }
   };
 
   return (
     <div className="flex flex-col gap-6 min-w-0">
       <MediaKindSwitcher activeKind="web" />
-      <Section
-        title="Web Search" icon="search" kind="webSearch"
-        providers={searchProviders} connections={connections} combos={searchCombos}
-        onCreateCombo={() => handleCreateCombo("webSearch")}
-      />
+      {error && (
+        <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-2.5 text-xs text-red-600 dark:text-red-400">
+          <span>{error}</span>
+          <Button
+            size="xs"
+            variant="secondary"
+            icon="refresh"
+            onClick={() => {
+              setLoading(true);
+              setError("");
+              setReloadNonce((n) => n + 1);
+            }}
+          >
+            Retry
+          </Button>
+        </div>
+      )}
+      {loading && connections.length === 0 ? (
+        <ProvidersGridSkeleton />
+      ) : (
+        <>
+          <Section
+            title="Web Search" icon="search" kind="webSearch"
+            providers={searchProviders} connections={connections} combos={searchCombos}
+            onCreateCombo={() => handleCreateCombo("webSearch")}
+          />
 
-      {/* Divider between sections */}
-      <div className="border-t border-border" />
+          {/* Divider between sections */}
+          <div className="border-t border-border" />
 
-      <Section
-        title="Web Fetch" icon="travel_explore" kind="webFetch"
-        providers={fetchProviders} connections={connections} combos={fetchCombos}
-        onCreateCombo={() => handleCreateCombo("webFetch")}
-      />
+          <Section
+            title="Web Fetch" icon="travel_explore" kind="webFetch"
+            providers={fetchProviders} connections={connections} combos={fetchCombos}
+            onCreateCombo={() => handleCreateCombo("webFetch")}
+          />
+        </>
+      )}
     </div>
   );
 }
